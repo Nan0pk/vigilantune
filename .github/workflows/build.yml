@@ -18,6 +18,30 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
+      - name: Check SDK reference aliases against Windows
+        shell: pwsh
+        run: |
+          $expected = @{
+            SUB_PROCESSOR = '54533251-82be-4824-96c1-47b60b740d00'
+            PERFEPP = '36687f9e-e3a5-4dbf-b1dc-15eb381c6863'
+            PERFBOOSTMODE = 'be337238-0d82-4146-a960-4f3749d470c7'
+          }
+          $lines = & powercfg /aliases
+          if ($LASTEXITCODE -ne 0) { throw "powercfg /aliases failed: $LASTEXITCODE" }
+          $actual = @{}
+          foreach ($line in $lines) {
+            if ($line -match '^\s*([0-9a-fA-F-]{36})\s+([A-Za-z0-9_]+)\s*$') {
+              $alias = $Matches[2]
+              if ($actual.ContainsKey($alias)) { throw "Duplicate powercfg alias: $alias" }
+              $actual[$alias] = [guid]$Matches[1]
+            }
+          }
+          foreach ($alias in $expected.Keys) {
+            if (-not $actual.ContainsKey($alias)) { throw "Missing powercfg alias: $alias" }
+            if ($actual[$alias] -ne [guid]$expected[$alias]) { throw "Incorrect GUID for $alias" }
+            Write-Host "$alias matches Windows: $($actual[$alias])"
+          }
+
       - name: Record power plans before tests
         shell: pwsh
         run: powercfg /list | Out-File plans-before.txt

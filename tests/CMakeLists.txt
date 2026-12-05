@@ -39,6 +39,7 @@ add_executable(vigilantune_tests
   test_controller.cpp
   test_heartbeat.cpp
   test_power_backend.cpp
+  test_power_settings.cpp
   test_actuator.cpp
   test_pipeline.cpp
   test_inference.cpp
