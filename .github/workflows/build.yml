@@ -41,6 +41,44 @@ jobs:
           Write-Host "Power plans unchanged:"
           Get-Content plans-after.txt
 
+      - name: Check SDK reference aliases against Windows
+        shell: pwsh
+        run: |
+          $expected = @{
+            SUB_PROCESSOR = '54533251-82be-4824-96c1-47b60b740d00'
+            PERFEPP = '36687f9e-e3a5-4dbf-b1dc-15eb381c6863'
+            PERFBOOSTMODE = 'be337238-0d82-4146-a960-4f3749d470c7'
+          }
+          function Read-Aliases([string]$option) {
+            $lines = & powercfg $option
+            if ($LASTEXITCODE -ne 0) { throw "powercfg $option failed: $LASTEXITCODE" }
+            $result = @{}
+            foreach ($line in $lines) {
+              if ($line -match '^\s*([0-9a-fA-F-]{36})\s+([A-Za-z0-9_]+)\s*$') {
+                $alias = $Matches[2]
+                if ($result.ContainsKey($alias)) { throw "Duplicate $option alias: $alias" }
+                $result[$alias] = [guid]$Matches[1]
+              }
+            }
+            return $result
+          }
+          $public = Read-Aliases '/aliases'
+          $hidden = @{}
+          if (@($expected.Keys | Where-Object { -not $public.ContainsKey($_) }).Count -gt 0) {
+            $hidden = Read-Aliases '/aliasesh'
+          }
+          foreach ($alias in $expected.Keys) {
+            $found = $false
+            foreach ($source in @(@{ name = '/aliases'; map = $public }, @{ name = '/aliasesh'; map = $hidden })) {
+              if ($source['map'].ContainsKey($alias)) {
+                $found = $true
+                if ($source['map'][$alias] -ne [guid]$expected[$alias]) { throw "Incorrect GUID for $alias in $($source.name)" }
+                Write-Host "$alias matches $($source.name): $($source['map'][$alias])"
+              }
+            }
+            if (-not $found) { throw "Missing powercfg alias in both sources: $alias" }
+          }
+
       - name: Upload binaries
         uses: actions/upload-artifact@v4
         with:
