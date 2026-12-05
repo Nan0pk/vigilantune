@@ -76,7 +76,7 @@ namespace vigilantune {
         return PowerDeleteScheme(nullptr, &scheme);
     }
     DWORD Win32PowerBackend::set_friendly_name(const GUID &scheme, const std::wstring &name) {
-        if (name.size() >= std::numeric_limits<DWORD>::max() / sizeof(wchar_t))
+        if (name.size() >= (std::numeric_limits<DWORD>::max)() / sizeof(wchar_t))
             return ERROR_INVALID_PARAMETER;
         const auto bytes = static_cast<DWORD>((name.size() + 1) * sizeof(wchar_t));
         std::wstring buffer = name;
