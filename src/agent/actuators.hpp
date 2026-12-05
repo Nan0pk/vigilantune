@@ -3,12 +3,15 @@
 #include <powersetting.h>
 #include <string>
 #include <array>
+#include <memory>
+#include "power_backend.hpp"
 #include "../shared/types.hpp"
 
 namespace vigilantune {
     class ActuatorManager {
       public:
         ActuatorManager();
+        explicit ActuatorManager(std::shared_ptr<IPowerBackend> backend);
         ~ActuatorManager();
 
         // Queues an adjustment for the current cycle
@@ -29,7 +32,8 @@ namespace vigilantune {
         double calculate_deadband(double stress_score);
         bool should_apply(ActuatorID param, double new_value, double deadband);
 
-        GUID m_active_scheme;
+        std::shared_ptr<IPowerBackend> m_backend;
+        GUID m_active_scheme{};
         ActuationSet m_last_applied_values;
         ActuationSet m_queued_adjustments;
     };

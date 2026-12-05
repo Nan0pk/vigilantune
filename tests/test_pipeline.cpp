@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 #include "../src/agent/sensors.hpp"
 #include "../src/agent/actuators.hpp"
+#include "fake_power_backend.hpp"
+#include <powrprof.h>
+#include <memory>
 #include "../src/agent/controller.hpp"
 #include "../src/shared/types.hpp"
 #include <thread>
@@ -11,7 +14,8 @@ using namespace vigilantune;
 TEST(PipelineTest, FullFlow) {
     TagDatabase db;
     SensorManager sensors(db);
-    ActuatorManager actuators;
+    auto backend = std::make_shared<FakePowerBackend>(GUID_TYPICAL_POWER_SAVINGS, L"Nanoloop AI Optimized");
+    ActuatorManager actuators(backend);
     Controller controller;
 
     // 1. Simulate Sensor Data
@@ -31,8 +35,8 @@ TEST(PipelineTest, FullFlow) {
     // 3. Apply Actuations
     actuators.queue_adjustments(result.adjustments);
 
-    // This calls Win32 Power APIs, so we just verify it doesn't crash
-    // and returns true (success) if possible.
+    // The injected fake records the writes without changing the host.
     bool committed = actuators.commit_changes(result.stress_score);
     EXPECT_TRUE(committed);
+    EXPECT_GT(backend->write_count(), 0u);
 }

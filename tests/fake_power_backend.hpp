@@ -20,6 +20,7 @@ namespace vigilantune {
         std::vector<Scheme> schemes_;
         GUID active_;
         unsigned long next_id_ = 1;
+        size_t write_count_ = 0;
 
         Scheme *find_scheme(const GUID &id) {
             const auto it = std::find_if(schemes_.begin(), schemes_.end(),
@@ -37,6 +38,7 @@ namespace vigilantune {
         FakePowerBackend(const GUID &initial, const std::wstring &name) : active_(initial) {
             schemes_.push_back({initial, name, {}});
         }
+        size_t write_count() const { return write_count_; }
         DWORD seed_setting(const GUID &scheme, const GUID &subgroup, const GUID &setting, DWORD ac, DWORD dc) {
             auto *plan = find_scheme(scheme);
             if (!plan)
@@ -129,6 +131,7 @@ namespace vigilantune {
                 entry = &plan->settings.back();
             }
             (source == PowerSource::AC ? entry->ac : entry->dc) = value;
+            ++write_count_;
             return ERROR_SUCCESS;
         }
         DWORD enumerate_settings(const GUID &scheme, const GUID &subgroup, std::vector<GUID> &settings) override {

@@ -6,6 +6,7 @@
 #include <thread>
 #include <atomic>
 #include <algorithm>
+#include "../agent/power_backend.hpp"
 #include "../shared/config.hpp"
 #include "../shared/logger.hpp"
 #include "../shared/scoped_handle.hpp"
@@ -170,7 +171,8 @@ int main(int argc, char *argv[]) {
                                                                   << maxRecoveries << "...");
 
         // Immediate Fail-Safe Assertion: Reset system power scheme to Balanced
-        if (PowerSetActiveScheme(NULL, &config::FAILSAFE_SCHEME_GUID) == ERROR_SUCCESS) {
+        Win32PowerBackend power_backend;
+        if (power_backend.set_active_scheme(config::FAILSAFE_SCHEME_GUID) == ERROR_SUCCESS) {
             LOG_INFO("Watchdog", "Fail-Safe: Power Scheme reset to known-safe baseline.");
         } else {
             LOG_ERROR("Watchdog", "CRITICAL: Failed to assert fail-safe power scheme!");

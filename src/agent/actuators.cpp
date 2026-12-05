@@ -23,58 +23,41 @@ DEFINE_GUID(GUID_PROCESSOR_THROTTLE_MIN, 0x893dee03, 0x5242, 0x4642, 0xbe, 0x5d,
 DEFINE_GUID(GUID_VIGILANTUNE_SCHEME, 0x7fbdc34d, 0x3932, 0x414f, 0x8e, 0x34, 0x4c, 0x5e, 0x09, 0x5a, 0x6e, 0x4b);
 
 namespace vigilantune {
-    ActuatorManager::ActuatorManager() {
-        // Architecture #4: Create or find custom VigilanTune scheme by name
+    ActuatorManager::ActuatorManager() : ActuatorManager(std::make_shared<Win32PowerBackend>()) {}
+
+    ActuatorManager::ActuatorManager(std::shared_ptr<IPowerBackend> backend) : m_backend(std::move(backend)) {
+        // Keep legacy scheme selection and behavior unchanged until T1.3/T1.4.
         bool found = false;
-        GUID scheme_guid = {0};
-        DWORD buffer_size = sizeof(GUID);
-        for (DWORD i = 0;
-             PowerEnumerate(NULL, NULL, NULL, ACCESS_SCHEME, i, (UCHAR *)&scheme_guid, &buffer_size) == ERROR_SUCCESS;
-             ++i) {
-            DWORD name_size = 0;
-            PowerReadFriendlyName(NULL, &scheme_guid, NULL, NULL, NULL, &name_size);
-            if (name_size > 0) {
-                std::vector<UCHAR> buffer(name_size);
-                if (PowerReadFriendlyName(NULL, &scheme_guid, NULL, NULL, buffer.data(), &name_size) == ERROR_SUCCESS) {
-                    std::wstring name((wchar_t *)buffer.data());
-                    if (name == L"Nanoloop AI Optimized") {
-                        m_active_scheme = scheme_guid;
-                        found = true;
-                        break;
-                    }
+        std::vector<GUID> schemes;
+        if (m_backend->enumerate_schemes(schemes) == ERROR_SUCCESS) {
+            for (const auto &scheme : schemes) {
+                std::wstring name;
+                if (m_backend->friendly_name(scheme, name) == ERROR_SUCCESS && name == L"Nanoloop AI Optimized") {
+                    m_active_scheme = scheme;
+                    found = true;
+                    break;
                 }
             }
-            buffer_size = sizeof(GUID);
         }
-
         if (!found) {
             LOG_INFO("Actuator", "Custom VigilanTune scheme not found. Creating from Balanced base...");
-            GUID *scheme_ptr = nullptr;
-            if (PowerDuplicateScheme(NULL, &GUID_TYPICAL_POWER_SAVINGS, &scheme_ptr) == ERROR_SUCCESS) {
-                ScopedLocalPtr<GUID> guard(scheme_ptr);
-                m_active_scheme = *guard;
-
-                std::wstring name = L"Nanoloop AI Optimized";
-                PowerWriteFriendlyName(NULL, &m_active_scheme, NULL, NULL, (UCHAR *)name.c_str(),
-                                       (DWORD)(name.length() * 2 + 2));
+            if (m_backend->duplicate_scheme(GUID_TYPICAL_POWER_SAVINGS, nullptr, m_active_scheme) == ERROR_SUCCESS) {
+                m_backend->set_friendly_name(m_active_scheme, L"Nanoloop AI Optimized");
             } else {
                 LOG_ERROR("Actuator", "Failed to duplicate scheme. Falling back to Active.");
                 refresh_active_scheme();
             }
         }
-
-        // Force activation of our scheme
-        PowerSetActiveScheme(NULL, &m_active_scheme);
+        m_backend->set_active_scheme(m_active_scheme);
     }
 
     ActuatorManager::~ActuatorManager() {}
 
     void ActuatorManager::refresh_active_scheme() {
-        GUID *active_guid = nullptr;
-        DWORD result = PowerGetActiveScheme(NULL, &active_guid);
-        ScopedLocalPtr<GUID> guard(active_guid);
-        if (result == ERROR_SUCCESS && guard) {
-            m_active_scheme = *guard;
+        GUID active{};
+        const DWORD result = m_backend->active_scheme(active);
+        if (result == ERROR_SUCCESS) {
+            m_active_scheme = active;
         } else {
             LOG_ERROR("Actuator", "Failed to query active power scheme. Error: " << result);
         }
@@ -124,10 +107,10 @@ namespace vigilantune {
                 if (setting_guid) {
                     DWORD dwValue = (DWORD)std::clamp(value, 0.0, 100.0);
 
-                    DWORD ac_res = PowerWriteACValueIndex(NULL, &m_active_scheme, &GUID_PROCESSOR_SETTINGS_SUBGROUP,
-                                                          setting_guid, dwValue);
-                    DWORD dc_res = PowerWriteDCValueIndex(NULL, &m_active_scheme, &GUID_PROCESSOR_SETTINGS_SUBGROUP,
-                                                          setting_guid, dwValue);
+                    DWORD ac_res = m_backend->write_value(m_active_scheme, GUID_PROCESSOR_SETTINGS_SUBGROUP,
+                                                          *setting_guid, PowerSource::AC, dwValue);
+                    DWORD dc_res = m_backend->write_value(m_active_scheme, GUID_PROCESSOR_SETTINGS_SUBGROUP,
+                                                          *setting_guid, PowerSource::DC, dwValue);
 
                     if (ac_res != ERROR_SUCCESS)
                         LOG_ERROR("Actuator", "AC Write failed. Error: " << ac_res);
@@ -147,13 +130,10 @@ namespace vigilantune {
         m_queued_adjustments.has_value.fill(false); // Reset queue
 
         if (any_change) {
-            // Fix for Issue C04: Use the GUID returned from PowerGetActiveScheme
-            // instead of a local copy to ensure the OS correctly processes the re-activation.
-            GUID *active_guid = nullptr;
-            DWORD res = PowerGetActiveScheme(NULL, &active_guid);
-            ScopedLocalPtr<GUID> guard(active_guid);
-            if (res == ERROR_SUCCESS && guard) {
-                res = PowerSetActiveScheme(NULL, guard.get());
+            GUID active{};
+            DWORD res = m_backend->active_scheme(active);
+            if (res == ERROR_SUCCESS) {
+                res = m_backend->set_active_scheme(active);
             }
 
             if (res != ERROR_SUCCESS) {
@@ -186,7 +166,7 @@ namespace vigilantune {
     }
 
     bool ActuatorManager::set_active_scheme(const GUID *scheme_guid) {
-        DWORD result = PowerSetActiveScheme(NULL, scheme_guid);
+        DWORD result = scheme_guid ? m_backend->set_active_scheme(*scheme_guid) : ERROR_INVALID_PARAMETER;
         if (result != ERROR_SUCCESS) {
             LOG_ERROR("Actuator", "Failed to set active power scheme. Error: " << result);
             return false;
@@ -195,8 +175,10 @@ namespace vigilantune {
     }
 
     bool ActuatorManager::update_setting(const GUID *sub_group_guid, const GUID *setting_guid, DWORD value) {
-        DWORD ac_res = PowerWriteACValueIndex(NULL, &m_active_scheme, sub_group_guid, setting_guid, value);
-        DWORD dc_res = PowerWriteDCValueIndex(NULL, &m_active_scheme, sub_group_guid, setting_guid, value);
+        if (!sub_group_guid || !setting_guid)
+            return false;
+        DWORD ac_res = m_backend->write_value(m_active_scheme, *sub_group_guid, *setting_guid, PowerSource::AC, value);
+        DWORD dc_res = m_backend->write_value(m_active_scheme, *sub_group_guid, *setting_guid, PowerSource::DC, value);
 
         if (ac_res != ERROR_SUCCESS || dc_res != ERROR_SUCCESS) {
             return false;
