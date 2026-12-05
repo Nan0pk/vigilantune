@@ -53,7 +53,7 @@ Update your task's row in the same PR that does the work. Status is one of
 | T0.6 | One name everywhere | done | #3 |
 | T0.7 | Remove stale data; safe uninstall matching | done | #4 |
 | **Gate 0** | Clean base | passed | |
-| T1.1 | Power backend interface and fake | in review | #6 |
+| T1.1 | Power backend interface and fake | done | #6 |
 | T1.2 | Settings from SDK symbols, checked in CI | todo | |
 | T1.3 | Own one plan | todo | |
 | T1.4 | Replace actuators and control rule (never split) | todo | |
