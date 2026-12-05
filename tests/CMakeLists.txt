@@ -38,21 +38,14 @@ add_executable(vigilantune_tests
   test_config.cpp
   test_controller.cpp
   test_heartbeat.cpp
+  test_power_backend.cpp
+  test_actuator.cpp
+  test_pipeline.cpp
   test_inference.cpp
   test_sensors.cpp
 )
 target_link_libraries(vigilantune_tests PRIVATE GTest::gtest_main agent_core)
 gtest_discover_tests(vigilantune_tests)
-
-# 2. Host tests. These create and activate a real Windows power plan, so they
-# are built (to keep them compiling) but never registered with ctest. They move
-# back into the unit tests once they run on a fake power backend (plan T1.1).
-add_executable(vigilantune_host_tests
-  main.cpp
-  test_actuator.cpp
-  test_pipeline.cpp
-)
-target_link_libraries(vigilantune_host_tests PRIVATE GTest::gtest_main agent_core)
 
 # 3. Timing benchmarks. Results depend on the machine and build type, so they
 # are registered with ctest only on request, under the label "benchmark":

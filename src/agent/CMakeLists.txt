@@ -15,6 +15,10 @@ else()
     endif()
 endif()
 
+# Power operations are isolated so the watchdog and tests share one implementation.
+add_library(power_backend STATIC power_backend.cpp)
+target_link_libraries(power_backend PRIVATE PowrProf.lib)
+
 # Define core logic library for testability
 add_library(agent_core STATIC 
     sensors.cpp 
@@ -23,7 +27,7 @@ add_library(agent_core STATIC
     governor.cpp
     inference.cpp
 )
-target_link_libraries(agent_core PUBLIC shared)
+target_link_libraries(agent_core PUBLIC shared power_backend)
 target_link_libraries(agent_core PRIVATE User32.lib PowrProf.lib Pdh.lib bcrypt.lib)
 
 if(NOT HAS_ONNX)
