@@ -97,3 +97,17 @@ TEST(FakePowerBackend, ReadBackDoesNotProveSettingExists) {
     EXPECT_FALSE(
         std::any_of(settings.begin(), settings.end(), [&](const GUID &id) { return IsEqualGUID(id, unknown); }));
 }
+
+TEST(FakePowerBackend, MissingSchemeCannotChangeActiveOrDeleteActive) {
+    const auto original = fixture_guid(0);
+    const auto missing = fixture_guid(1);
+    FakePowerBackend backend(original, L"Original");
+    EXPECT_NE(backend.set_active_scheme(missing), ERROR_SUCCESS);
+    EXPECT_NE(backend.delete_scheme(original), ERROR_SUCCESS);
+    DWORD value = 37;
+    EXPECT_NE(backend.read_value(missing, original, original, PowerSource::AC, value), ERROR_SUCCESS);
+    EXPECT_EQ(value, 37u);
+    GUID active{};
+    ASSERT_EQ(backend.active_scheme(active), ERROR_SUCCESS);
+    EXPECT_TRUE(IsEqualGUID(active, original));
+}
