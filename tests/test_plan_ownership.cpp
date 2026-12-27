@@ -41,10 +41,7 @@ namespace {
         }
         // A folder in place of the temporary file: the state can still be read, but not saved.
         void block_saving() { std::filesystem::create_directories(path.wstring() + L".tmp"); }
-        static bool commit(ActuatorManager &manager, double value) {
-            manager.queue_adjustment(ActuatorID::ProcessorFloor, value);
-            return manager.commit_changes(80.0);
-        }
+        static bool apply(ActuatorManager &manager) { return manager.apply_profile({70, 90, 3, 0}); }
         // Nothing about the machine's power plans may have changed.
         void expect_untouched(const ActuatorManager &manager, size_t plans) {
             EXPECT_EQ(manager.status(), PlanStatus::Inactive);
@@ -89,9 +86,8 @@ TEST_F(PlanOwnership, RecordsTheOriginalBeforeActivatingOurPlan) {
 // Invariant I1.
 TEST_F(PlanOwnership, WritesOnlyToOurPlan) {
     ActuatorManager manager(backend, path);
-    ASSERT_TRUE(commit(manager, 40.0));
-    ASSERT_TRUE(manager.update_setting(&power_settings::processor_subgroup, &power_settings::boost_mode, 3));
-    ASSERT_GT(backend->write_count(), 0u);
+    ASSERT_TRUE(apply(manager));
+    ASSERT_EQ(backend->write_count(), 4u);
     for (const auto &target : backend->write_targets())
         EXPECT_TRUE(IsEqualGUID(target, VIGILANTUNE_PLAN));
     DWORD value = 0;
@@ -106,22 +102,21 @@ TEST_F(PlanOwnership, AnOutsidePlanChangeStopsAllWritesForGood) {
     backend->add_scheme(user_plan(1), L"Vendor plan");
     backend->switch_plan_externally(user_plan(1));
 
-    EXPECT_FALSE(commit(manager, 40.0));
-    EXPECT_FALSE(manager.update_setting(&power_settings::processor_subgroup, &power_settings::boost_mode, 3));
+    EXPECT_FALSE(apply(manager));
     EXPECT_EQ(backend->write_count(), 0u);
     EXPECT_TRUE(IsEqualGUID(active(), user_plan(1)));
     EXPECT_EQ(manager.status(), PlanStatus::Paused);
     EXPECT_EQ(manager.status_reason(), "Paused: power plan changed outside VigilanTune");
 
     backend->switch_plan_externally(VIGILANTUNE_PLAN);
-    EXPECT_FALSE(commit(manager, 60.0));
+    EXPECT_FALSE(apply(manager));
     EXPECT_EQ(backend->write_count(), 0u);
 }
 
 TEST_F(PlanOwnership, APlanChangeDuringAWriteIsNotUndone) {
     ActuatorManager manager(backend, path);
     backend->after_write = [&] { backend->switch_plan_externally(user_plan()); };
-    EXPECT_FALSE(commit(manager, 40.0));
+    EXPECT_FALSE(apply(manager));
     EXPECT_TRUE(IsEqualGUID(active(), user_plan()));
     EXPECT_EQ(manager.status(), PlanStatus::Paused);
 }
@@ -130,7 +125,7 @@ TEST_F(PlanOwnership, AForeignPlanAtOurIdIsLeftAlone) {
     backend->add_scheme(VIGILANTUNE_PLAN, L"VigilanTune");
     ActuatorManager manager(backend, path);
     expect_untouched(manager, 2);
-    EXPECT_FALSE(commit(manager, 40.0));
+    EXPECT_FALSE(apply(manager));
     EXPECT_EQ(backend->write_count(), 0u);
     EXPECT_FALSE(std::filesystem::exists(path));
 }
@@ -241,7 +236,7 @@ TEST_F(PlanOwnership, AFailedCreationNeverFallsBackToTheUsersPlan) {
     backend->fail_duplicate = ERROR_ACCESS_DENIED;
     ActuatorManager manager(backend, path);
     expect_untouched(manager, 1);
-    EXPECT_FALSE(commit(manager, 40.0));
+    EXPECT_FALSE(apply(manager));
     EXPECT_EQ(backend->write_count(), 0u);
 }
 
@@ -249,7 +244,7 @@ TEST_F(PlanOwnership, AFailedActivationNeverFallsBackToTheUsersPlan) {
     backend->fail_activate = ERROR_ACCESS_DENIED;
     ActuatorManager manager(backend, path);
     expect_untouched(manager, 2);
-    EXPECT_FALSE(commit(manager, 40.0));
+    EXPECT_FALSE(apply(manager));
     EXPECT_EQ(backend->write_count(), 0u);
 }
 

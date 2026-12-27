@@ -98,9 +98,6 @@ When upgrading, the agent and watchdog also read an existing `nanoloop_config.in
 | `[controller]`| `max_control_loop_interval_ms` | `500` | Upper bound of the AI control cadence loop. |
 | `[controller]`| `telemetry_interval_ms` | `1000` | Telemetry gathering cycle cadence. |
 | `[controller]`| `dirty_flag_epsilon` | `1.0` | Threshold percentage change to trigger actuation updates. |
-| `[deadband]` | `high_stress` | `1.0` | Actuator deadband threshold under load (%). |
-| `[deadband]` | `medium_stress` | `5.0` | Actuator deadband threshold under moderate stress (%). |
-| `[deadband]` | `low_stress` | `10.0` | Actuator deadband threshold when idle (%). |
 | `[stress_weights]` | `cpu`, `queue`, `thermal`, `gpu`, `disk` | `0.30`, `0.40`, `0.10`, `0.10`, `0.10` | Ingestion weights for SSS calculation (Must sum to 1.0). |
 | `[governor]` | `exclusion_list` | *(Standard Win32 processes)* | Comma-separated process names excluded from CPU E-core scheduling. |
 | `[governor]` | `governor_interval_ms` | `5000` | Core governor optimization cycle cadence. |

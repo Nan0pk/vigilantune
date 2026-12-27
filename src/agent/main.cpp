@@ -1,27 +1,19 @@
 #include <windows.h>
 #include <thread>
 #include <chrono>
-#include <iomanip>
 #include <atomic>
-#include <variant>
 #include <condition_variable>
 #include <mutex>
 #include <tlhelp32.h>
 #include <algorithm>
-#include "../shared/types.hpp"
 #include "../shared/config.hpp"
 #include "../shared/logger.hpp"
 #include "../shared/heartbeat.hpp"
-#include "sensors.hpp"
 #include "actuators.hpp"
-#include "controller.hpp"
-#include "governor.hpp"
 
 using namespace vigilantune;
 
 std::atomic<bool> g_running(true);
-std::atomic<bool> g_suspended(false);
-std::atomic<bool> g_battery_saver(false);
 std::mutex g_shutdown_mutex;
 std::condition_variable g_shutdown_cv;
 
@@ -58,34 +50,9 @@ bool IsWatchdogRunning() {
     return running;
 }
 
-void telemetry_thread(SensorManager &sensors) {
-    while (g_running) {
-        if (!g_suspended && !g_battery_saver) {
-            sensors.collect_performance_metrics();
-            sensors.collect_high_fidelity_metrics();
-        }
-
-        std::unique_lock<std::mutex> lock(g_shutdown_mutex);
-        g_shutdown_cv.wait_for(lock, std::chrono::milliseconds(config::TELEMETRY_INTERVAL_MS),
-                               [] { return !g_running.load(); });
-    }
-}
-
-void governor_thread(ProcessGovernor &governor) {
-    while (g_running) {
-        if (!g_suspended && !g_battery_saver) {
-            governor.govern();
-        }
-
-        std::unique_lock<std::mutex> lock(g_shutdown_mutex);
-        g_shutdown_cv.wait_for(lock, std::chrono::milliseconds(config::GOVERNOR_INTERVAL_MS),
-                               [] { return !g_running.load(); });
-    }
-}
-
-void control_loop(TagDatabase &db, ActuatorManager &actuators, Controller &controller) {
-    int interval_ms = config::MAX_CONTROL_LOOP_INTERVAL_MS;
-
+// Until the event-driven policy lands (T2.1) the agent has nothing to decide while running,
+// so this loop only tells the watchdog that it is alive.
+void heartbeat_loop() {
     // Safety #1: Shared Memory Heartbeat IPC Writer
     vigilantune::HeartbeatWriter heartbeat;
     if (heartbeat.valid()) {
@@ -94,44 +61,19 @@ void control_loop(TagDatabase &db, ActuatorManager &actuators, Controller &contr
         LOG_ERROR("Main", "Failed to initialize shared memory heartbeat writer.");
     }
 
+    int ticks = 0;
     while (g_running) {
-        if (g_suspended || g_battery_saver) {
-            std::unique_lock<std::mutex> lock(g_shutdown_mutex);
-            g_shutdown_cv.wait_for(lock, std::chrono::milliseconds(1000),
-                                   [] { return !g_running.load() || (!g_suspended && !g_battery_saver); });
-            continue;
-        }
-
-        auto result = controller.evaluate(db);
-        interval_ms = result.recommended_interval_ms;
-
-        double cpu = db.get(TagID::CPU_Utilization);
-        int queue = (int)db.get(TagID::Thread_Queue_Length);
-
-        LOG_INFO("Telemetry", "CPU: " << std::fixed << std::setprecision(1) << cpu << "% | Queue: " << queue
-                                      << " | SSS: " << std::setprecision(0) << result.stress_score
-                                      << " | Interval: " << interval_ms << "ms");
-
-        // Apply Global Actuations
-        actuators.queue_adjustments(result.adjustments);
-        actuators.commit_changes(result.stress_score);
-
-        // Tick the heartbeat so the watchdog knows we're alive and responsive
         if (heartbeat.valid()) {
             heartbeat.tick();
         }
 
         // Architecture #1: Mutual Monitoring - Alert if watchdog is missing
-        static int watchdog_check_counter = 0;
-        if (++watchdog_check_counter > 50) { // Check every ~5-10 seconds
-            if (!IsWatchdogRunning()) {
-                LOG_WARN("Main", "Watchdog process not detected! System safety reduced.");
-            }
-            watchdog_check_counter = 0;
+        if (++ticks % 10 == 0 && !IsWatchdogRunning()) {
+            LOG_WARN("Main", "Watchdog process not detected! System safety reduced.");
         }
 
         std::unique_lock<std::mutex> lock(g_shutdown_mutex);
-        g_shutdown_cv.wait_for(lock, std::chrono::milliseconds(interval_ms), [] { return !g_running.load(); });
+        g_shutdown_cv.wait_for(lock, std::chrono::seconds(1), [] { return !g_running.load(); });
     }
 }
 
@@ -139,17 +81,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
     switch (uMsg) {
     case WM_POWERBROADCAST:
         if (wParam == PBT_APMSUSPEND) {
-            LOG_INFO("System", "Suspend detected. Pausing agent...");
-            g_suspended = true;
+            LOG_INFO("System", "Suspend detected.");
         } else if (wParam == PBT_APMRESUMEAUTOMATIC) {
-            LOG_INFO("System", "Resume detected. Re-initializing...");
-            g_suspended = false;
+            LOG_INFO("System", "Resume detected.");
         } else if (wParam == PBT_POWERSETTINGCHANGE) {
             POWERBROADCAST_SETTING *setting = (POWERBROADCAST_SETTING *)lParam;
             if (setting->PowerSetting == GUID_POWER_SAVING_STATUS) {
                 DWORD status = *(DWORD *)setting->Data;
-                g_battery_saver = (status != 0);
-                LOG_INFO("System", "Battery Saver: " << (g_battery_saver ? "ON (Yielding)" : "OFF"));
+                LOG_INFO("System", "Battery Saver: " << (status != 0 ? "ON" : "OFF"));
             }
         }
         break;
@@ -217,13 +156,10 @@ int main() {
 
     static DWORD s_mainThreadId = GetCurrentThreadId();
 
-    TagDatabase db;
-    SensorManager sensors(db);
+    // Balanced holds the user's own values, so this confirms the settings work without changing behaviour.
+    // On failure the agent keeps running without writing; the reason is in the log.
     ActuatorManager actuators;
-    Controller controller;
-    ProcessGovernor governor;
-
-    sensors.start();
+    actuators.apply_profile(make_profile(ProfileName::Balanced, actuators.baseline()));
 
     // 3. Setup Message Window for Power Events
     WNDCLASSW wc = {0};
@@ -236,9 +172,7 @@ int main() {
     HPOWERNOTIFY hBatteryNotify =
         RegisterPowerSettingNotification(hwnd, &GUID_POWER_SAVING_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
 
-    std::thread telemetry(telemetry_thread, std::ref(sensors));
-    std::thread ai(control_loop, std::ref(db), std::ref(actuators), std::ref(controller));
-    std::thread gov(governor_thread, std::ref(governor));
+    std::thread heartbeat(heartbeat_loop);
 
     SetConsoleCtrlHandler(
         [](DWORD type) -> BOOL {
@@ -276,14 +210,9 @@ int main() {
     if (hBatteryNotify)
         UnregisterPowerSettingNotification(hBatteryNotify);
 
-    if (telemetry.joinable())
-        telemetry.join();
-    if (ai.joinable())
-        ai.join();
-    if (gov.joinable())
-        gov.join();
+    if (heartbeat.joinable())
+        heartbeat.join();
 
-    sensors.stop();
     LOG_INFO("Main", "Graceful shutdown complete.");
     return 0;
 }

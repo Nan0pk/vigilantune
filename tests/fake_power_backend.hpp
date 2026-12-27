@@ -39,9 +39,14 @@ namespace vigilantune {
         FakePowerBackend(const GUID &initial, const std::wstring &name) : active_(initial) {
             schemes_.push_back({initial, name, {}});
         }
-        // Test controls. `fail_duplicate` and `fail_activate` are returned once set.
+        // Test controls. Each `fail_` code is returned while it is set.
         DWORD fail_duplicate = ERROR_SUCCESS;
         DWORD fail_activate = ERROR_SUCCESS;
+        DWORD fail_enumerate = ERROR_SUCCESS;
+        DWORD fail_active = ERROR_SUCCESS;
+        // The write that fails, counted from 1. 0 means none.
+        size_t fail_write_number = 0;
+        size_t write_attempts = 0;
         std::function<void(const GUID &)> before_activate;
         std::function<void()> after_write;
         std::function<void()> after_duplicate;
@@ -67,6 +72,8 @@ namespace vigilantune {
             return ERROR_SUCCESS;
         }
         DWORD active_scheme(GUID &scheme) override {
+            if (fail_active != ERROR_SUCCESS)
+                return fail_active;
             scheme = active_;
             return ERROR_SUCCESS;
         }
@@ -151,6 +158,8 @@ namespace vigilantune {
                 plan->settings.push_back({subgroup, setting, 0, 0, false});
                 entry = &plan->settings.back();
             }
+            if (++write_attempts == fail_write_number)
+                return ERROR_ACCESS_DENIED;
             (source == PowerSource::AC ? entry->ac : entry->dc) = value;
             write_targets_.push_back(scheme);
             if (after_write)
@@ -158,6 +167,8 @@ namespace vigilantune {
             return ERROR_SUCCESS;
         }
         DWORD enumerate_settings(const GUID &scheme, const GUID &subgroup, std::vector<GUID> &settings) override {
+            if (fail_enumerate != ERROR_SUCCESS)
+                return fail_enumerate;
             auto *plan = find_scheme(scheme);
             if (!plan)
                 return ERROR_FILE_NOT_FOUND;

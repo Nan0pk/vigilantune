@@ -19,32 +19,6 @@ namespace vigilantune {
         MAX_TAGS
     };
 
-    enum class ActuatorID : size_t { PerformanceBoost = 0, ProcessorFloor, MAX_ACTUATORS };
-
-    struct ActuationSet {
-        std::array<double, static_cast<size_t>(ActuatorID::MAX_ACTUATORS)> values;
-        std::array<bool, static_cast<size_t>(ActuatorID::MAX_ACTUATORS)> has_value;
-
-        ActuationSet() {
-            values.fill(0.0);
-            has_value.fill(false);
-        }
-
-        void set(ActuatorID id, double val) {
-            size_t idx = static_cast<size_t>(id);
-            values[idx] = val;
-            has_value[idx] = true;
-        }
-
-        bool empty() const {
-            for (bool b : has_value) {
-                if (b)
-                    return false;
-            }
-            return true;
-        }
-    };
-
     struct TagSnapshot {
         std::array<double, static_cast<size_t>(TagID::MAX_TAGS)> values;
         std::array<uint64_t, static_cast<size_t>(TagID::MAX_TAGS)> timestamps;

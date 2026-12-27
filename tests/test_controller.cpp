@@ -33,25 +33,14 @@ TEST(ControllerTest, SSSCalculation) {
     EXPECT_NEAR(controller.calculate_stress_score(db), 100.0, 0.1);
 }
 
-TEST(ControllerTest, DirtyFlagEpsilon) {
-    TestController controller;
-    TagDatabase tag_db;
+TEST(ControllerTest, EvaluateScoresTheCurrentReadings) {
+    Controller controller;
+    TagDatabase db;
+    EXPECT_NEAR(controller.evaluate(db).stress_score, 0.0, 0.1);
+    EXPECT_EQ(controller.evaluate(db).recommended_interval_ms, config::MAX_CONTROL_LOOP_INTERVAL_MS);
 
-    tag_db.set(TagID::CPU_Utilization, 50.0);
-
-    auto result = controller.evaluate(tag_db);
-
-    // Small change (within epsilon 1.0%)
-    tag_db.set(TagID::CPU_Utilization, 50.5);
-    auto result2 = controller.evaluate(tag_db);
-
-    // Adjustments should NOT have been recomputed, so they should be empty
-    EXPECT_TRUE(result2.adjustments.empty());
-
-    // Large change (outside epsilon 1.0%)
-    tag_db.set(TagID::CPU_Utilization, 55.0);
-    auto result3 = controller.evaluate(tag_db);
-
-    // Adjustments SHOULD be present
-    EXPECT_FALSE(result3.adjustments.empty());
+    db.set(TagID::CPU_Utilization, 100.0);
+    const auto loaded = controller.evaluate(db);
+    EXPECT_NEAR(loaded.stress_score, 100.0 * config::SSS_CPU_WEIGHT, 0.1);
+    EXPECT_LT(loaded.recommended_interval_ms, config::MAX_CONTROL_LOOP_INTERVAL_MS);
 }

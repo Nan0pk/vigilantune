@@ -1,22 +1,30 @@
 #include <initguid.h> // first, so this file defines the SDK power setting GUIDs
 #include "actuators.hpp"
-#include <cmath>
 #include <algorithm>
 #include <vector>
 #include <powrprof.h>
 #include "power_settings.hpp"
-#include "../shared/config.hpp"
-#include "../shared/scoped_handle.hpp"
 #include "../shared/logger.hpp"
 
 #pragma comment(lib, "PowrProf.lib")
 
-// Maximum Processor State
-DEFINE_GUID(GUID_PROCESSOR_THROTTLE_MAX, 0xbcbb0383, 0x0504, 0x42db, 0x9a, 0x3c, 0x90, 0x43, 0xe0, 0x33, 0x8d, 0xd1);
-// Minimum Processor State
-DEFINE_GUID(GUID_PROCESSOR_THROTTLE_MIN, 0x893dee03, 0x5242, 0x4642, 0xbe, 0x5d, 0x0a, 0x7c, 0x4a, 0xf6, 0x43, 0xd4);
-
 namespace vigilantune {
+    // Ranges from the reference table in docs/PLAN.md. Both start at 0.
+    static constexpr DWORD MAX_ENERGY_PREFERENCE = 100;
+    static constexpr DWORD MAX_BOOST_MODE = 4;
+
+    Profile make_profile(ProfileName name, const Profile &baseline) {
+        switch (name) {
+        case ProfileName::Efficiency: // energy preference never faster than the user's own plan
+            return {std::max<DWORD>(60, baseline.epp_ac), std::max<DWORD>(80, baseline.epp_dc), 3, 0};
+        case ProfileName::Performance: // energy preference on battery never slower than the user's own plan
+            return {0, std::min<DWORD>(25, baseline.epp_dc), 2, 2};
+        case ProfileName::Balanced:
+            break;
+        }
+        return baseline;
+    }
+
     ActuatorManager::ActuatorManager()
         : ActuatorManager(std::make_shared<Win32PowerBackend>(), StateFile::default_path()) {}
 
@@ -25,9 +33,7 @@ namespace vigilantune {
         take_ownership();
     }
 
-    ActuatorManager::~ActuatorManager() {}
-
-    void ActuatorManager::take_ownership() {
+    bool ActuatorManager::take_ownership() {
         // Everything up to the first save only reads, so any failure leaves the machine as it was.
         GUID active{};
         std::vector<GUID> schemes;
@@ -50,7 +56,7 @@ namespace vigilantune {
             m_state = *previous;
         } else {
             m_state.original_plan = active;
-            if (!read_baseline(active, m_state.baseline))
+            if (!read_values(active, m_state.baseline))
                 return deactivate("the current plan's processor settings could not be read");
         }
         m_state.owns_plan = plan_exists;
@@ -77,23 +83,25 @@ namespace vigilantune {
             return deactivate("the VigilanTune plan could not be activated, error " + std::to_string(result));
         m_status = PlanStatus::Active;
         LOG_INFO("Actuator", "VigilanTune plan active. Original plan: " << format_guid(m_state.original_plan));
+        return true;
     }
 
-    bool ActuatorManager::read_baseline(const GUID &scheme, PowerBaseline &baseline) {
+    bool ActuatorManager::read_values(const GUID &scheme, Profile &values) {
         const auto read = [&](const GUID &setting, PowerSource source, DWORD &value) {
             return m_backend->read_value(scheme, power_settings::processor_subgroup, setting, source, value) ==
                    ERROR_SUCCESS;
         };
-        return read(power_settings::energy_preference, PowerSource::AC, baseline.epp_ac) &&
-               read(power_settings::energy_preference, PowerSource::DC, baseline.epp_dc) &&
-               read(power_settings::boost_mode, PowerSource::AC, baseline.boost_ac) &&
-               read(power_settings::boost_mode, PowerSource::DC, baseline.boost_dc);
+        return read(power_settings::energy_preference, PowerSource::AC, values.epp_ac) &&
+               read(power_settings::energy_preference, PowerSource::DC, values.epp_dc) &&
+               read(power_settings::boost_mode, PowerSource::AC, values.boost_ac) &&
+               read(power_settings::boost_mode, PowerSource::DC, values.boost_dc);
     }
 
-    void ActuatorManager::deactivate(const std::string &reason) {
+    bool ActuatorManager::deactivate(const std::string &reason) {
         m_status = PlanStatus::Inactive;
         m_status_reason = "Inactive: " + reason;
         LOG_ERROR("Actuator", m_status_reason);
+        return false;
     }
 
     bool ActuatorManager::own_plan_is_active() {
@@ -111,118 +119,55 @@ namespace vigilantune {
         return false;
     }
 
-    void ActuatorManager::queue_adjustment(ActuatorID param, double value) {
-        m_queued_adjustments.set(param, value);
-    }
-
-    void ActuatorManager::queue_adjustments(const ActuationSet &adjustments) {
-        for (size_t i = 0; i < static_cast<size_t>(ActuatorID::MAX_ACTUATORS); ++i) {
-            if (adjustments.has_value[i]) {
-                m_queued_adjustments.set(static_cast<ActuatorID>(i), adjustments.values[i]);
-            }
-        }
-    }
-
-    bool ActuatorManager::commit_changes(double stress_score) {
-        if (m_queued_adjustments.empty())
-            return true;
-
-        if (!own_plan_is_active()) {
-            m_queued_adjustments.has_value.fill(false);
+    bool ActuatorManager::apply_profile(const Profile &requested) {
+        using namespace power_settings;
+        const auto plan_is_ours = [&] {
+            if (own_plan_is_active())
+                return true;
+            // Still Active means the check itself failed; Paused and Inactive already have their reason.
+            return m_status == PlanStatus::Active ? deactivate("the active power plan could not be read") : false;
+        };
+        if (!plan_is_ours())
             return false;
+
+        // Writing and reading back an unknown setting can succeed, so ask Windows whether it exists.
+        std::vector<GUID> known;
+        if (m_backend->enumerate_settings(VIGILANTUNE_PLAN, processor_subgroup, known) != ERROR_SUCCESS)
+            return deactivate("the processor power settings could not be listed");
+        for (const GUID *setting : {&energy_preference, &boost_mode}) {
+            if (std::none_of(known.begin(), known.end(),
+                             [&](const GUID &id) { return IsEqualGUID(id, *setting) != 0; }))
+                return deactivate("this system has no processor power setting " + format_guid(*setting));
         }
 
-        double deadband = calculate_deadband(stress_score);
-        bool any_change = false;
+        const Profile profile{
+            std::min(requested.epp_ac, MAX_ENERGY_PREFERENCE), std::min(requested.epp_dc, MAX_ENERGY_PREFERENCE),
+            std::min(requested.boost_ac, MAX_BOOST_MODE), std::min(requested.boost_dc, MAX_BOOST_MODE)};
+        const auto write = [&](const GUID &setting, PowerSource source, DWORD value) {
+            return m_backend->write_value(VIGILANTUNE_PLAN, processor_subgroup, setting, source, value) ==
+                   ERROR_SUCCESS;
+        };
+        if (!write(energy_preference, PowerSource::AC, profile.epp_ac) ||
+            !write(energy_preference, PowerSource::DC, profile.epp_dc) ||
+            !write(boost_mode, PowerSource::AC, profile.boost_ac) ||
+            !write(boost_mode, PowerSource::DC, profile.boost_dc))
+            return deactivate("a processor power setting could not be written");
 
-        for (size_t i = 0; i < static_cast<size_t>(ActuatorID::MAX_ACTUATORS); ++i) {
-            if (!m_queued_adjustments.has_value[i])
-                continue;
+        // The user may have switched plans since the check above; never switch back.
+        if (!plan_is_ours())
+            return false;
+        const DWORD result = m_backend->set_active_scheme(VIGILANTUNE_PLAN);
+        if (result != ERROR_SUCCESS)
+            return deactivate("the new settings could not be applied, error " + std::to_string(result));
 
-            ActuatorID param = static_cast<ActuatorID>(i);
-            double value = m_queued_adjustments.values[i];
-
-            if (should_apply(param, value, deadband)) {
-                bool success = false;
-                const GUID *setting_guid = nullptr;
-
-                if (param == ActuatorID::PerformanceBoost) {
-                    setting_guid = &GUID_PROCESSOR_THROTTLE_MAX;
-                    LOG_INFO("Actuator", "Applying PerformanceBoost = " << value << " (Deadband: " << deadband << "%)");
-                } else if (param == ActuatorID::ProcessorFloor) {
-                    setting_guid = &GUID_PROCESSOR_THROTTLE_MIN;
-                    LOG_INFO("Actuator", "Applying ProcessorFloor = " << value << " (Deadband: " << deadband << "%)");
-                }
-
-                if (setting_guid) {
-                    DWORD dwValue = (DWORD)std::clamp(value, 0.0, 100.0);
-
-                    DWORD ac_res = m_backend->write_value(VIGILANTUNE_PLAN, GUID_PROCESSOR_SETTINGS_SUBGROUP,
-                                                          *setting_guid, PowerSource::AC, dwValue);
-                    DWORD dc_res = m_backend->write_value(VIGILANTUNE_PLAN, GUID_PROCESSOR_SETTINGS_SUBGROUP,
-                                                          *setting_guid, PowerSource::DC, dwValue);
-
-                    if (ac_res != ERROR_SUCCESS)
-                        LOG_ERROR("Actuator", "AC Write failed. Error: " << ac_res);
-                    if (dc_res != ERROR_SUCCESS)
-                        LOG_ERROR("Actuator", "DC Write failed. Error: " << dc_res);
-
-                    success = (ac_res == ERROR_SUCCESS && dc_res == ERROR_SUCCESS);
-                }
-
-                if (success) {
-                    m_last_applied_values.set(param, value);
-                    any_change = true;
-                }
-            }
-        }
-
-        m_queued_adjustments.has_value.fill(false); // Reset queue
-
-        if (any_change) {
-            // The user may have switched plans since the check above; never switch back.
-            if (!own_plan_is_active())
-                return false;
-            const DWORD res = m_backend->set_active_scheme(VIGILANTUNE_PLAN);
-            if (res != ERROR_SUCCESS) {
-                LOG_ERROR("Actuator", "Failed to re-activate scheme. Error: " << res);
-                return false;
-            }
-        }
-
+        Profile actual;
+        if (!read_values(VIGILANTUNE_PLAN, actual))
+            return deactivate("the new settings could not be read back");
+        if (actual != profile)
+            return deactivate("the settings read back differ from the ones written");
+        LOG_INFO("Actuator", "Applied energy preference " << profile.epp_ac << "/" << profile.epp_dc << ", boost mode "
+                                                          << profile.boost_ac << "/" << profile.boost_dc
+                                                          << " (mains/battery)");
         return true;
-    }
-
-    double ActuatorManager::calculate_deadband(double stress_score) {
-        if (stress_score >= 70.0)
-            return config::DEADBAND_HIGH_STRESS;
-        if (stress_score >= 30.0)
-            return config::DEADBAND_MEDIUM_STRESS;
-        return config::DEADBAND_LOW_STRESS;
-    }
-
-    bool ActuatorManager::should_apply(ActuatorID param, double new_value, double deadband) {
-        size_t idx = static_cast<size_t>(param);
-        if (!m_last_applied_values.has_value[idx]) {
-            return true;
-        }
-
-        double last_value = m_last_applied_values.values[idx];
-        double diff = std::abs(new_value - last_value);
-
-        return diff >= deadband;
-    }
-
-    bool ActuatorManager::update_setting(const GUID *sub_group_guid, const GUID *setting_guid, DWORD value) {
-        if (!sub_group_guid || !setting_guid || !own_plan_is_active())
-            return false;
-        const DWORD ac_res =
-            m_backend->write_value(VIGILANTUNE_PLAN, *sub_group_guid, *setting_guid, PowerSource::AC, value);
-        const DWORD dc_res =
-            m_backend->write_value(VIGILANTUNE_PLAN, *sub_group_guid, *setting_guid, PowerSource::DC, value);
-
-        if (ac_res != ERROR_SUCCESS || dc_res != ERROR_SUCCESS || !own_plan_is_active())
-            return false;
-        return m_backend->set_active_scheme(VIGILANTUNE_PLAN) == ERROR_SUCCESS;
     }
 } // namespace vigilantune
