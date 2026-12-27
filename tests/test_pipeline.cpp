@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 #include "../src/agent/sensors.hpp"
 #include "../src/agent/actuators.hpp"
-#include "fake_power_backend.hpp"
+#include "power_fixture.hpp"
 #include <powrprof.h>
 #include <memory>
 #include "../src/agent/controller.hpp"
@@ -14,8 +14,9 @@ using namespace vigilantune;
 TEST(PipelineTest, FullFlow) {
     TagDatabase db;
     SensorManager sensors(db);
-    auto backend = std::make_shared<FakePowerBackend>(GUID_TYPICAL_POWER_SAVINGS, L"Nanoloop AI Optimized");
-    ActuatorManager actuators(backend);
+    TemporaryFolder folder;
+    auto backend = make_power_backend(GUID_TYPICAL_POWER_SAVINGS, L"Balanced");
+    ActuatorManager actuators(backend, folder.state_file());
     Controller controller;
 
     // 1. Simulate Sensor Data

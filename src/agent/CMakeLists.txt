@@ -23,6 +23,7 @@ target_link_libraries(power_backend PRIVATE PowrProf.lib)
 add_library(agent_core STATIC 
     sensors.cpp 
     actuators.cpp 
+    state.cpp
     controller.cpp 
     governor.cpp
     inference.cpp

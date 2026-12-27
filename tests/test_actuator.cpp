@@ -1,16 +1,15 @@
 #include <gtest/gtest.h>
 #include "../src/agent/actuators.hpp"
-#include "fake_power_backend.hpp"
+#include "power_fixture.hpp"
 #include <powrprof.h>
 #include <memory>
 #include <iostream>
 
 using namespace vigilantune;
 
-class TestActuator : public ActuatorManager {
+class TestActuator : private TemporaryFolder, public ActuatorManager {
   public:
-    TestActuator()
-        : ActuatorManager(std::make_shared<FakePowerBackend>(GUID_TYPICAL_POWER_SAVINGS, L"Nanoloop AI Optimized")) {}
+    TestActuator() : ActuatorManager(make_power_backend(GUID_TYPICAL_POWER_SAVINGS, L"Balanced"), state_file()) {}
     using ActuatorManager::calculate_deadband;
     using ActuatorManager::m_last_applied_values;
     using ActuatorManager::should_apply;
@@ -45,20 +44,16 @@ TEST(ActuatorTest, AdaptiveFiltering) {
 }
 
 TEST(ActuatorTest, WritesThroughInjectedBackend) {
-    auto backend = std::make_shared<FakePowerBackend>(GUID_TYPICAL_POWER_SAVINGS, L"Nanoloop AI Optimized");
-    ActuatorManager actuator(backend);
-    GUID subgroup = GUID_TYPICAL_POWER_SAVINGS;
-    subgroup.Data1 ^= 1;
-    GUID setting = subgroup;
-    setting.Data1 ^= 2;
-    ASSERT_EQ(backend->seed_setting(GUID_TYPICAL_POWER_SAVINGS, subgroup, setting, 10, 20), ERROR_SUCCESS);
+    TemporaryFolder folder;
+    auto backend = make_power_backend(GUID_TYPICAL_POWER_SAVINGS, L"Balanced");
+    ActuatorManager actuator(backend, folder.state_file());
+    const GUID subgroup = power_settings::processor_subgroup;
+    const GUID setting = power_settings::energy_preference;
     ASSERT_TRUE(actuator.update_setting(&subgroup, &setting, 42));
-    DWORD value = 0;
-    ASSERT_EQ(backend->read_value(GUID_TYPICAL_POWER_SAVINGS, subgroup, setting, PowerSource::AC, value),
-              ERROR_SUCCESS);
-    EXPECT_EQ(value, 42u);
-    ASSERT_EQ(backend->read_value(GUID_TYPICAL_POWER_SAVINGS, subgroup, setting, PowerSource::DC, value),
-              ERROR_SUCCESS);
-    EXPECT_EQ(value, 42u);
+    for (const auto source : {PowerSource::AC, PowerSource::DC}) {
+        DWORD value = 0;
+        ASSERT_EQ(backend->read_value(VIGILANTUNE_PLAN, subgroup, setting, source, value), ERROR_SUCCESS);
+        EXPECT_EQ(value, 42u);
+    }
     EXPECT_EQ(backend->write_count(), 2u);
 }
