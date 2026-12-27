@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/agent/power_backend.hpp"
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 namespace vigilantune {
@@ -20,7 +21,7 @@ namespace vigilantune {
         std::vector<Scheme> schemes_;
         GUID active_;
         unsigned long next_id_ = 1;
-        size_t write_count_ = 0;
+        std::vector<GUID> write_targets_;
 
         Scheme *find_scheme(const GUID &id) {
             const auto it = std::find_if(schemes_.begin(), schemes_.end(),
@@ -38,7 +39,19 @@ namespace vigilantune {
         FakePowerBackend(const GUID &initial, const std::wstring &name) : active_(initial) {
             schemes_.push_back({initial, name, {}});
         }
-        size_t write_count() const { return write_count_; }
+        // Test controls. `fail_duplicate` and `fail_activate` are returned once set.
+        DWORD fail_duplicate = ERROR_SUCCESS;
+        DWORD fail_activate = ERROR_SUCCESS;
+        std::function<void(const GUID &)> before_activate;
+        std::function<void()> after_write;
+        std::function<void()> after_duplicate;
+
+        size_t write_count() const { return write_targets_.size(); }
+        const std::vector<GUID> &write_targets() const { return write_targets_; }
+        bool has_scheme(const GUID &id) { return find_scheme(id) != nullptr; }
+        void add_scheme(const GUID &id, const std::wstring &name) { schemes_.push_back({id, name, {}}); }
+        // The user or another program picks a plan, outside the code under test.
+        void switch_plan_externally(const GUID &id) { active_ = id; }
         DWORD seed_setting(const GUID &scheme, const GUID &subgroup, const GUID &setting, DWORD ac, DWORD dc) {
             auto *plan = find_scheme(scheme);
             if (!plan)
@@ -71,6 +84,8 @@ namespace vigilantune {
             return ERROR_SUCCESS;
         }
         DWORD duplicate_scheme(const GUID &source, const GUID *destination, GUID &result) override {
+            if (fail_duplicate != ERROR_SUCCESS)
+                return fail_duplicate;
             auto *source_plan = find_scheme(source);
             if (!source_plan)
                 return ERROR_FILE_NOT_FOUND;
@@ -86,9 +101,15 @@ namespace vigilantune {
             copy.id = id;
             schemes_.push_back(std::move(copy));
             result = id;
+            if (after_duplicate)
+                after_duplicate();
             return ERROR_SUCCESS;
         }
         DWORD set_active_scheme(const GUID &scheme) override {
+            if (before_activate)
+                before_activate(scheme);
+            if (fail_activate != ERROR_SUCCESS)
+                return fail_activate;
             if (!find_scheme(scheme))
                 return ERROR_FILE_NOT_FOUND;
             active_ = scheme;
@@ -131,7 +152,9 @@ namespace vigilantune {
                 entry = &plan->settings.back();
             }
             (source == PowerSource::AC ? entry->ac : entry->dc) = value;
-            ++write_count_;
+            write_targets_.push_back(scheme);
+            if (after_write)
+                after_write();
             return ERROR_SUCCESS;
         }
         DWORD enumerate_settings(const GUID &scheme, const GUID &subgroup, std::vector<GUID> &settings) override {
