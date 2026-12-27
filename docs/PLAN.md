@@ -170,6 +170,7 @@ named below, so nothing of value is lost.
 | N8 | Hand-typed GUIDs are the root cause | `actuators.cpp` 14-22 | Use Windows SDK symbols and verify them in CI. |
 | N9 | The branch's `GEMINI.md` orders agents to keep the 50-500 ms loop, the zero-allocation hot path and ONNX | branch `GEMINI.md` | Replaced by `AGENTS.md` (T0.1). |
 | N10 | The value is unproven, and Windows keeps adding the same features: power modes, Energy Saver, Efficiency mode, and a Low Latency Profile from the June 2026 update ([source](https://www.thewindowsclub.com/enable-processor-performance-boost-mode-in-windows)). EnergyStar already does the governor's job ([source](https://github.com/imbushuo/EnergyStar)). | | Prove it beats Windows before packaging (Phase 4). |
+| N11 | The agent's window is message-only (`HWND_MESSAGE`), and such windows do not receive broadcast messages ([source](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features)). Sleep and wake are broadcast, so the pause on suspend probably never runs. Sign-out is at risk too: on Windows 7 to 10, Microsoft documents that a console program that loads `user32.dll` gets no `CTRL_LOGOFF_EVENT` or `CTRL_SHUTDOWN_EVENT`, and says to use a hidden window instead ([source](https://learn.microsoft.com/en-us/windows/console/setconsolectrlhandler)). Found by reading the code on 2026-12-25; not confirmed on Windows. | `agent/main.cpp` 141, 234 | T2.4 could look finished while the user's plan is never restored at sign-out. |
 
 ## What version 1.0 is
 
@@ -383,7 +384,7 @@ stopping the app end with the user's plan restored.
 | T2.1 | Event-driven policy replaces the 50-500 ms loop. See "T2.1 in detail". | `agent/main.cpp`, `controller.*`, `sensors.*`, `tests/` | Table-driven tests map contexts to profiles; the step-down delay holds (I5); an idle minute produces zero log lines (I6) |
 | T2.2 | A heartbeat that never stops. Tick once a second from the policy thread in every state. Use `QueryUnbiasedInterruptTime` for timestamps on both sides. Energy Saver selects Efficiency instead of pausing the loop. | `heartbeat.hpp`, `agent/main.cpp` | Test: saver on for 30 s, heartbeat keeps advancing, profile is Efficiency (I8) |
 | T2.3 | Watchdog fixes. See "T2.3 in detail". | `watchdog/main.cpp`, `heartbeat.hpp`, `agent/main.cpp` | Covered by T2.8 |
-| T2.4 | Every exit path restores. Handle `CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT`, `CTRL_SHUTDOWN_EVENT`, `WM_QUERYENDSESSION` and `WM_ENDSESSION`; each calls `shutdown()` from T1.5. | `agent/main.cpp` | Covered by T2.8 and T2.9 |
+| T2.4 | Every exit path restores. Handle `CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT`, `CTRL_SHUTDOWN_EVENT`, `WM_QUERYENDSESSION` and `WM_ENDSESSION`; each calls `shutdown()` from T1.5. First replace the message-only window with a normal top-level window that is never shown (N11). | `agent/main.cpp` | Covered by T2.8 and T2.9 |
 | T2.5 | Paths and Unicode. Replace every `A` function. Read the default config from the program folder. Write logs, state and the user's config to `%LOCALAPPDATA%\VigilanTune`. Let the environment variable `VIGILANTUNE_BACKEND=fake:<file>` select a fake backend that saves to that file, for tests only. | all source | CI copies the build into a folder with non-ASCII characters in its name and `--selftest` passes on the fake (I7) |
 | T2.6 | Config validation. One table lists each key with type, minimum, maximum and default. Out of range: clamp and warn. Unknown key: warn. Accept `;` and `#` comments, at line start and inline. Make the log level work at run time. Remove `#undef ERROR`. | `config.hpp`, `config_loader.hpp`, `logger.hpp`, the INI | One unit test per rule |
 | T2.7 | Governor off. Start `governor_thread` only when `governor.enabled = true`; default `false`; mark it experimental in the INI. Remove `SetPriorityClass(HIGH_PRIORITY_CLASS)` and `DisableEfficiencyMode()` from the agent. | `agent/main.cpp`, `config.hpp`, the INI | A default run starts no governor thread; a test asserts it |
@@ -405,7 +406,9 @@ stopping the app end with the user's plan restored.
    saving also needs 30 seconds since the last change; a step toward speed is
    immediate.
 5. Events come from `RegisterPowerSettingNotification` for power source, battery
-   percentage and both saver settings, plus the existing foreground hook.
+   percentage and both saver settings, plus the existing foreground hook. Sleep and
+   wake come from `RegisterSuspendResumeNotification` ([source](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registersuspendresumenotification)),
+   not from broadcasts (N11).
 6. Log one line per profile change, with the reason. Log nothing per tick.
 7. Stop collecting thermal, GPU, disk, frequency and timer counters.
 
@@ -440,7 +443,8 @@ stopping the app end with the user's plan restored.
 1. `taskkill /f` the agent: `powercfg /getactivescheme` shows the original plan
    within 10 s.
 2. Energy Saver on for 10 minutes: both programs still running.
-3. Sleep and resume three times: both running, correct profile.
+3. Sleep and resume three times: both running, correct profile, and the log
+   shows one suspend and one resume each time.
 4. Sign out and back in: the original plan was restored and the state file is
    clean.
 5. Close the console window: the original plan is restored.
