@@ -141,8 +141,8 @@ namespace vigilantune {
         }
 
         const Profile profile{
-            std::min(requested.epp_ac, MAX_ENERGY_PREFERENCE), std::min(requested.epp_dc, MAX_ENERGY_PREFERENCE),
-            std::min(requested.boost_ac, MAX_BOOST_MODE), std::min(requested.boost_dc, MAX_BOOST_MODE)};
+            (std::min)(requested.epp_ac, MAX_ENERGY_PREFERENCE), (std::min)(requested.epp_dc, MAX_ENERGY_PREFERENCE),
+            (std::min)(requested.boost_ac, MAX_BOOST_MODE), (std::min)(requested.boost_dc, MAX_BOOST_MODE)};
         const auto write = [&](const GUID &setting, PowerSource source, DWORD value) {
             return m_backend->write_value(VIGILANTUNE_PLAN, processor_subgroup, setting, source, value) ==
                    ERROR_SUCCESS;
