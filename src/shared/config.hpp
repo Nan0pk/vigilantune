@@ -32,11 +32,6 @@ namespace vigilantune {
         inline int APP_HASH_BUCKETS = 1000;
         inline double DIRTY_FLAG_EPSILON = 1.0; // 1.0% change threshold
 
-        // Deadband sensitivity thresholds
-        inline double DEADBAND_HIGH_STRESS = 1.0;
-        inline double DEADBAND_MEDIUM_STRESS = 5.0;
-        inline double DEADBAND_LOW_STRESS = 10.0;
-
         // Stress Score weights
         inline double SSS_CPU_WEIGHT = 0.30;
         inline double SSS_QUEUE_WEIGHT = 0.40;
@@ -84,11 +79,6 @@ namespace vigilantune {
                 loader.get_int("controller.max_control_loop_interval_ms", MAX_CONTROL_LOOP_INTERVAL_MS);
             TELEMETRY_INTERVAL_MS = loader.get_int("controller.telemetry_interval_ms", TELEMETRY_INTERVAL_MS);
             DIRTY_FLAG_EPSILON = loader.get_double("controller.dirty_flag_epsilon", DIRTY_FLAG_EPSILON);
-
-            // [deadband]
-            DEADBAND_HIGH_STRESS = loader.get_double("deadband.high_stress", DEADBAND_HIGH_STRESS);
-            DEADBAND_MEDIUM_STRESS = loader.get_double("deadband.medium_stress", DEADBAND_MEDIUM_STRESS);
-            DEADBAND_LOW_STRESS = loader.get_double("deadband.low_stress", DEADBAND_LOW_STRESS);
 
             // [stress_weights]
             double w_cpu = loader.get_double("stress_weights.cpu", SSS_CPU_WEIGHT);
