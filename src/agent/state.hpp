@@ -20,12 +20,15 @@ namespace vigilantune {
         GUID original_plan{};
         bool owns_plan = false;
         PowerBaseline baseline;
+        // False from before our plan is activated until the user's plan is back in place.
+        bool clean = false;
     };
 
     std::string format_guid(const GUID &guid);
 
     std::string serialize_state(const AgentState &state);
-    // Returns nothing unless every field is present exactly once and valid.
+    // Returns nothing unless every field is present exactly once and valid. Only "clean" may be
+    // absent, as in files written before it existed; that reads as not clean.
     std::optional<AgentState> parse_state(const std::string &text);
 
     // Keeps the state in one file, replaced atomically.

@@ -42,6 +42,7 @@ add_executable(vigilantune_tests
   test_power_settings.cpp
   test_actuator.cpp
   test_plan_ownership.cpp
+  test_restore.cpp
   test_inference.cpp
   test_sensors.cpp
 )

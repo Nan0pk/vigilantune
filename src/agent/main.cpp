@@ -213,6 +213,11 @@ int main() {
     if (heartbeat.joinable())
         heartbeat.join();
 
-    LOG_INFO("Main", "Graceful shutdown complete.");
+    if (actuators.shutdown()) {
+        LOG_INFO("Main", "Graceful shutdown complete.");
+    } else {
+        // Still exit with 0: the user asked to stop, and the watchdog would restart us otherwise.
+        LOG_ERROR("Main", "Stopped, but the original power plan was not restored. The next start will retry.");
+    }
     return 0;
 }

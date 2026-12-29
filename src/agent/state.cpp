@@ -36,6 +36,7 @@ namespace vigilantune {
         const auto &base = state.baseline;
         return "{\n  \"version\": 1,\n  \"original_plan\": \"" + format_guid(state.original_plan) +
                "\",\n  \"owns_plan\": " + (state.owns_plan ? "true" : "false") +
+               ",\n  \"clean\": " + (state.clean ? "true" : "false") +
                ",\n  \"epp_ac\": " + std::to_string(base.epp_ac) + ",\n  \"epp_dc\": " + std::to_string(base.epp_dc) +
                ",\n  \"boost_ac\": " + std::to_string(base.boost_ac) +
                ",\n  \"boost_dc\": " + std::to_string(base.boost_dc) + "\n}\n";
@@ -45,7 +46,7 @@ namespace vigilantune {
         // We are the only writer, so accept exactly the layout we write and nothing else.
         static const std::regex layout(
             R"re(\s*\{\s*"version"\s*:\s*1\s*,\s*"original_plan"\s*:\s*"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"\s*,)re"
-            R"re(\s*"owns_plan"\s*:\s*(true|false)\s*,\s*"epp_ac"\s*:\s*([0-9]{1,9})\s*,\s*"epp_dc"\s*:\s*([0-9]{1,9})\s*,)re"
+            R"re(\s*"owns_plan"\s*:\s*(true|false)\s*,(?:\s*"clean"\s*:\s*(true|false)\s*,)?\s*"epp_ac"\s*:\s*([0-9]{1,9})\s*,\s*"epp_dc"\s*:\s*([0-9]{1,9})\s*,)re"
             R"re(\s*"boost_ac"\s*:\s*([0-9]{1,9})\s*,\s*"boost_dc"\s*:\s*([0-9]{1,9})\s*\}\s*)re");
         std::smatch match;
         if (!std::regex_match(text, match, layout))
@@ -54,7 +55,8 @@ namespace vigilantune {
         AgentState state;
         state.original_plan = to_guid(match[1].str());
         state.owns_plan = match[2].str() == "true";
-        state.baseline = {number(3), number(4), number(5), number(6)};
+        state.clean = match[3].matched && match[3].str() == "true";
+        state.baseline = {number(4), number(5), number(6), number(7)};
         return state;
     }
 

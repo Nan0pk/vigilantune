@@ -56,8 +56,8 @@ Update your task's row in the same PR that does the work. Status is one of
 | T1.1 | Power backend interface and fake | done | #6 |
 | T1.2 | Settings from SDK symbols, checked in CI | done | #8 |
 | T1.3 | Own one plan | done | #10 |
-| T1.4 | Replace actuators and control rule (never split) | in review | #11 |
-| T1.5 | Restore on exit | todo | |
+| T1.4 | Replace actuators and control rule (never split) | done | #11 |
+| T1.5 | Restore on exit | in review | #12 |
 | T1.6 | Self-test and hardware script | todo | |
 | T1.7 | Hardware run (NEEDS HUMAN) | todo | |
 | T1.8 | Decide administrator rights | todo | |

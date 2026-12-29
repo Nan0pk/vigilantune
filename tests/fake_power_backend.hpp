@@ -55,6 +55,10 @@ namespace vigilantune {
         const std::vector<GUID> &write_targets() const { return write_targets_; }
         bool has_scheme(const GUID &id) { return find_scheme(id) != nullptr; }
         void add_scheme(const GUID &id, const std::wstring &name) { schemes_.push_back({id, name, {}}); }
+        // The user deletes a plan in Windows' own settings, whatever its state.
+        void remove_scheme(const GUID &id) {
+            std::erase_if(schemes_, [&](const Scheme &plan) { return IsEqualGUID(plan.id, id) != 0; });
+        }
         // The user or another program picks a plan, outside the code under test.
         void switch_plan_externally(const GUID &id) { active_ = id; }
         DWORD seed_setting(const GUID &scheme, const GUID &subgroup, const GUID &setting, DWORD ac, DWORD dc) {
