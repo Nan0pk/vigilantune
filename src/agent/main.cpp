@@ -51,8 +51,8 @@ bool IsWatchdogRunning() {
 }
 
 // Until the event-driven policy lands (T2.1) the agent has nothing to decide while running,
-// so this loop only tells the watchdog that it is alive.
-void heartbeat_loop() {
+// so this loop only tells the watchdog that it is alive and notices plan changes by the user.
+void heartbeat_loop(ActuatorManager &actuators) {
     // Safety #1: Shared Memory Heartbeat IPC Writer
     vigilantune::HeartbeatWriter heartbeat;
     if (heartbeat.valid()) {
@@ -66,6 +66,7 @@ void heartbeat_loop() {
         if (heartbeat.valid()) {
             heartbeat.tick();
         }
+        actuators.check_active_plan();
 
         // Architecture #1: Mutual Monitoring - Alert if watchdog is missing
         if (++ticks % 10 == 0 && !IsWatchdogRunning()) {
@@ -172,7 +173,7 @@ int main() {
     HPOWERNOTIFY hBatteryNotify =
         RegisterPowerSettingNotification(hwnd, &GUID_POWER_SAVING_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
 
-    std::thread heartbeat(heartbeat_loop);
+    std::thread heartbeat(heartbeat_loop, std::ref(actuators));
 
     SetConsoleCtrlHandler(
         [](DWORD type) -> BOOL {
@@ -213,6 +214,11 @@ int main() {
     if (heartbeat.joinable())
         heartbeat.join();
 
-    LOG_INFO("Main", "Graceful shutdown complete.");
+    if (actuators.shutdown()) {
+        LOG_INFO("Main", "Graceful shutdown complete.");
+    } else {
+        // Still exit with 0: the user asked to stop, and the watchdog would restart us otherwise.
+        LOG_ERROR("Main", "Stopped, but the original power plan was not restored. The next start will retry.");
+    }
     return 0;
 }

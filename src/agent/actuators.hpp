@@ -36,6 +36,14 @@ namespace vigilantune {
         // Any failure stops all further writes and makes the status Inactive.
         bool apply_profile(const Profile &profile);
 
+        // Call regularly. Notices a plan chosen outside VigilanTune, stops writing and
+        // records it as the user's plan.
+        void check_active_plan();
+
+        // Puts the user's plan back and records a clean exit; nothing is written after this.
+        // A plan the user has switched to since is kept. Returns false if ours may still be active.
+        bool shutdown();
+
         // The values of the user's original plan. Meaningful unless start-up failed.
         const Profile &baseline() const { return m_state.baseline; }
         PlanStatus status() const { return m_status; }
@@ -43,14 +51,21 @@ namespace vigilantune {
 
       private:
         bool take_ownership();
+        // Activates the user's plan, or Balanced if it no longer exists.
+        bool restore(const GUID &original);
         bool read_values(const GUID &scheme, Profile &values);
         bool deactivate(const std::string &reason); // always false, so callers can return it
         // True while our plan is the active one. Pauses for good once it is not.
         bool own_plan_is_active();
+        void follow_outside_change(const GUID &active);
+        void record_users_plan(const GUID &plan);
 
         std::shared_ptr<IPowerBackend> m_backend;
         StateFile m_state_file;
         AgentState m_state;
+        GUID m_original_at_start{}; // what to restore while our plan is active
+        bool m_save_failure_logged = false;
+        bool m_restore_needed = false; // the state file says we may have changed the active plan
         PlanStatus m_status = PlanStatus::Inactive;
         std::string m_status_reason;
     };

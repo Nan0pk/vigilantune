@@ -47,21 +47,31 @@ namespace vigilantune {
         if (plan_exists && !(previous && previous->owns_plan))
             return deactivate("a power plan already uses VigilanTune's ID and is not known to be ours");
 
-        if (IsEqualGUID(active, VIGILANTUNE_PLAN)) {
-            if (!plan_exists)
-                return deactivate("the active power plan is missing from the plan list");
-            // We did not get to restore last time. The user's plan is the recorded one, not ours.
-            if (IsEqualGUID(previous->original_plan, VIGILANTUNE_PLAN))
-                return deactivate("the original power plan is not known");
-            m_state = *previous;
-        } else {
-            m_state.original_plan = active;
-            if (!read_values(active, m_state.baseline))
-                return deactivate("the current plan's processor settings could not be read");
+        // Restore first if the last run did not. The watchdog leaves Balanced active after a crash, so that
+        // counts too. Any other plan was chosen by the user since then, and stays.
+        const bool ours_is_active = IsEqualGUID(active, VIGILANTUNE_PLAN) != 0;
+        if (ours_is_active && !plan_exists)
+            return deactivate("the active power plan is missing from the plan list");
+        if (ours_is_active || (previous && !previous->clean && IsEqualGUID(active, GUID_TYPICAL_POWER_SAVINGS))) {
+            if (ours_is_active) {
+                // If this restore fails, shutdown() must know there is still something to undo.
+                m_state = *previous;
+                m_state.clean = false;
+                m_original_at_start = previous->original_plan;
+                m_restore_needed = true;
+            }
+            if (!restore(previous->original_plan) || m_backend->active_scheme(active) != ERROR_SUCCESS ||
+                IsEqualGUID(active, VIGILANTUNE_PLAN))
+                return deactivate("the original power plan could not be restored after the last run");
         }
+
+        m_state.original_plan = m_original_at_start = active;
+        if (!read_values(active, m_state.baseline))
+            return deactivate("the current plan's processor settings could not be read");
         m_state.owns_plan = plan_exists;
         if (!m_state_file.save(m_state))
             return deactivate("the original power plan could not be recorded");
+        m_restore_needed = true;
 
         if (!plan_exists) {
             GUID created{};
@@ -83,6 +93,50 @@ namespace vigilantune {
             return deactivate("the VigilanTune plan could not be activated, error " + std::to_string(result));
         m_status = PlanStatus::Active;
         LOG_INFO("Actuator", "VigilanTune plan active. Original plan: " << format_guid(m_state.original_plan));
+        return true;
+    }
+
+    bool ActuatorManager::restore(const GUID &original) {
+        std::vector<GUID> schemes;
+        if (m_backend->enumerate_schemes(schemes) != ERROR_SUCCESS)
+            return false;
+        const bool exists = !IsEqualGUID(original, VIGILANTUNE_PLAN) &&
+                            std::any_of(schemes.begin(), schemes.end(),
+                                        [&](const GUID &scheme) { return IsEqualGUID(scheme, original) != 0; });
+        if (!exists)
+            LOG_WARN("Actuator", "The original power plan no longer exists. Using Balanced instead.");
+        const GUID target = exists ? original : GUID_TYPICAL_POWER_SAVINGS;
+        const DWORD result = m_backend->set_active_scheme(target);
+        if (result != ERROR_SUCCESS) {
+            LOG_ERROR("Actuator", "Could not restore power plan " << format_guid(target) << ". Error: " << result);
+            return false;
+        }
+        LOG_INFO("Actuator", "Restored power plan " << format_guid(target));
+        return true;
+    }
+
+    bool ActuatorManager::shutdown() {
+        m_status = PlanStatus::Inactive;
+        m_status_reason = "Inactive: shut down";
+        if (!m_restore_needed)
+            return true;
+        // On any failure the state stays unclean, so the next start tries again.
+        GUID active{};
+        if (m_backend->active_scheme(active) != ERROR_SUCCESS) {
+            LOG_ERROR("Actuator", "Could not read the active power plan, so it was not restored.");
+            return false;
+        }
+        if (!IsEqualGUID(active, VIGILANTUNE_PLAN)) {
+            LOG_INFO("Actuator", "Another power plan is active. Leaving it in place.");
+        } else {
+            if (!restore(m_original_at_start))
+                return false;
+            m_state.original_plan = m_original_at_start;
+        }
+        m_restore_needed = false;
+        m_state.clean = true;
+        if (!m_state_file.save(m_state))
+            LOG_WARN("Actuator", "The clean exit could not be recorded.");
         return true;
     }
 
@@ -113,10 +167,44 @@ namespace vigilantune {
             return false;
         if (IsEqualGUID(active, VIGILANTUNE_PLAN))
             return true;
-        m_status = PlanStatus::Paused;
-        m_status_reason = "Paused: power plan changed outside VigilanTune";
-        LOG_WARN("Actuator", m_status_reason);
+        follow_outside_change(active);
         return false;
+    }
+
+    void ActuatorManager::check_active_plan() {
+        GUID active{};
+        if (!m_restore_needed || m_backend->active_scheme(active) != ERROR_SUCCESS)
+            return;
+        if (IsEqualGUID(active, VIGILANTUNE_PLAN))
+            record_users_plan(m_original_at_start); // a tool may switch away and back again
+        else
+            follow_outside_change(active);
+    }
+
+    void ActuatorManager::follow_outside_change(const GUID &active) {
+        if (m_status == PlanStatus::Active) {
+            m_status = PlanStatus::Paused;
+            m_status_reason = "Paused: power plan changed outside VigilanTune";
+            LOG_WARN("Actuator", m_status_reason);
+        }
+        // Record the choice, so a start after an unclean exit does not undo it.
+        record_users_plan(active);
+    }
+
+    void ActuatorManager::record_users_plan(const GUID &plan) {
+        if (IsEqualGUID(plan, m_state.original_plan))
+            return;
+        AgentState next = m_state;
+        next.original_plan = plan;
+        read_values(plan, next.baseline); // only informative here; every start reads it again
+        if (m_state_file.save(next)) {
+            m_state = next;
+            m_save_failure_logged = false;
+        } else if (!m_save_failure_logged) {
+            // m_state still holds what is on disk, so the next check tries again.
+            LOG_WARN("Actuator", "The user's power plan could not be recorded. Retrying.");
+            m_save_failure_logged = true;
+        }
     }
 
     bool ActuatorManager::apply_profile(const Profile &requested) {

@@ -261,6 +261,18 @@ TEST_F(PlanOwnership, StateSurvivesARoundTripAndReplacesTheOldFile) {
               1);
 }
 
+TEST_F(PlanOwnership, AStateFileFromBeforeCleanExistedIsNotClean) {
+    std::string text = serialize_state({user_plan(), true, SEEDED, true});
+    ASSERT_TRUE(parse_state(text)->clean);
+    const std::string field = "\"clean\": true,";
+    text.erase(text.find(field), field.size());
+    const auto state = parse_state(text);
+    ASSERT_TRUE(state);
+    EXPECT_FALSE(state->clean);
+    EXPECT_TRUE(state->owns_plan);
+    EXPECT_EQ(state->baseline, SEEDED);
+}
+
 TEST_F(PlanOwnership, InvalidStateIsRejected) {
     const std::string valid = serialize_state({user_plan(), true, SEEDED});
     ASSERT_TRUE(parse_state(valid));
@@ -275,5 +287,7 @@ TEST_F(PlanOwnership, InvalidStateIsRejected) {
     EXPECT_FALSE(parse_state(with("\"version\": 1", "\"version\": 2")));
     EXPECT_FALSE(parse_state(with("11111111-", "1111111-")));
     EXPECT_FALSE(parse_state(with("true", "1")));
+    EXPECT_FALSE(parse_state(with("\"clean\": false", "\"clean\": 0")));
+    EXPECT_FALSE(parse_state(with("\"clean\": false,", "\"clean\": false, \"clean\": true,")));
     EXPECT_FALSE(parse_state(with(": 33", ": -33")));
 }
