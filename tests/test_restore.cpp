@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
 #include "../src/agent/actuators.hpp"
 #include "power_fixture.hpp"
+#include <chrono>
 #include <memory>
-#include <optional>
 
 using namespace vigilantune;
 
@@ -113,6 +113,92 @@ TEST_F(Restore, AFailedRestoreStaysUncleanAndIsRetried) {
     ActuatorManager next(backend, path);
     EXPECT_TRUE(next.shutdown());
     EXPECT_TRUE(is_active(USER_PLAN));
+}
+
+TEST_F(Restore, ARestoreThatFailedAtStartIsRetriedAtExit) {
+    crash();
+    backend->fail_activate = ERROR_ACCESS_DENIED;
+    ActuatorManager next(backend, path);
+    ASSERT_EQ(next.status(), PlanStatus::Inactive);
+    EXPECT_FALSE(next.shutdown());
+    EXPECT_FALSE(recorded_clean());
+
+    backend->fail_activate = ERROR_SUCCESS;
+    EXPECT_TRUE(next.shutdown());
+    EXPECT_TRUE(is_active(USER_PLAN));
+    EXPECT_TRUE(recorded_clean());
+}
+
+TEST_F(Restore, TheOriginalIsNotForgottenWhenReplacingTheWatchdogsPlanFails) {
+    crash();
+    backend->switch_plan_externally(GUID_TYPICAL_POWER_SAVINGS);
+    backend->fail_activate = ERROR_ACCESS_DENIED;
+    {
+        ActuatorManager blocked(backend, path);
+        ASSERT_EQ(blocked.status(), PlanStatus::Inactive);
+        blocked.shutdown();
+    }
+    backend->fail_activate = ERROR_SUCCESS;
+    ActuatorManager next(backend, path);
+    EXPECT_TRUE(next.shutdown());
+    EXPECT_TRUE(is_active(USER_PLAN));
+}
+
+// Signing out, shutting down or closing the console does not call shutdown() yet.
+TEST_F(Restore, BalancedChosenWhileRunningSurvivesAnUncleanExit) {
+    {
+        ActuatorManager manager(backend, path);
+        backend->switch_plan_externally(GUID_TYPICAL_POWER_SAVINGS);
+        manager.check_active_plan();
+        EXPECT_EQ(manager.status(), PlanStatus::Paused);
+    }
+    ActuatorManager next(backend, path);
+    EXPECT_TRUE(recorded_original(GUID_TYPICAL_POWER_SAVINGS));
+    EXPECT_TRUE(next.shutdown());
+    EXPECT_TRUE(is_active(GUID_TYPICAL_POWER_SAVINGS));
+}
+
+TEST_F(Restore, TheLastPlanChosenWhileRunningSurvivesACrash) {
+    {
+        ActuatorManager manager(backend, path);
+        backend->switch_plan_externally(GUID_TYPICAL_POWER_SAVINGS);
+        manager.check_active_plan();
+        backend->switch_plan_externally(OTHER_PLAN);
+        manager.check_active_plan();
+    }
+    backend->switch_plan_externally(GUID_TYPICAL_POWER_SAVINGS); // the watchdog
+    ActuatorManager next(backend, path);
+    EXPECT_TRUE(recorded_original(OTHER_PLAN));
+    EXPECT_TRUE(next.shutdown());
+    EXPECT_TRUE(is_active(OTHER_PLAN));
+}
+
+TEST_F(Restore, APlanChangeIsRecordedOnlyOnce) {
+    ActuatorManager manager(backend, path);
+    backend->switch_plan_externally(OTHER_PLAN);
+    manager.check_active_plan();
+    ASSERT_TRUE(recorded_original(OTHER_PLAN));
+    std::filesystem::remove(path);
+    manager.check_active_plan();
+    EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST_F(Restore, CheckingAnUnchangedPlanDoesNothing) {
+    ActuatorManager manager(backend, path);
+    const auto before = std::filesystem::last_write_time(path);
+    std::filesystem::last_write_time(path, before - std::chrono::hours(1));
+    const auto marked = std::filesystem::last_write_time(path);
+    backend->before_activate = [](const GUID &) { FAIL() << "checking must not activate a plan"; };
+    manager.check_active_plan();
+    EXPECT_EQ(manager.status(), PlanStatus::Active);
+    EXPECT_EQ(std::filesystem::last_write_time(path), marked);
+
+    // Nor does it touch a plan that was never ours, or anything after shutdown.
+    backend->before_activate = nullptr;
+    ASSERT_TRUE(manager.shutdown());
+    backend->switch_plan_externally(OTHER_PLAN);
+    manager.check_active_plan();
+    EXPECT_TRUE(recorded_original(USER_PLAN));
 }
 
 TEST_F(Restore, ShutdownLeavesAForeignPlanAlone) {

@@ -53,6 +53,11 @@ namespace vigilantune {
         if (ours_is_active && !plan_exists)
             return deactivate("the active power plan is missing from the plan list");
         if (ours_is_active || (previous && !previous->clean && IsEqualGUID(active, GUID_TYPICAL_POWER_SAVINGS))) {
+            if (ours_is_active) {
+                // If this restore fails, shutdown() must know there is still something to undo.
+                m_state = *previous;
+                m_restore_needed = true;
+            }
             if (!restore(previous->original_plan) || m_backend->active_scheme(active) != ERROR_SUCCESS ||
                 IsEqualGUID(active, VIGILANTUNE_PLAN))
                 return deactivate("the original power plan could not be restored after the last run");
@@ -157,10 +162,30 @@ namespace vigilantune {
             return false;
         if (IsEqualGUID(active, VIGILANTUNE_PLAN))
             return true;
-        m_status = PlanStatus::Paused;
-        m_status_reason = "Paused: power plan changed outside VigilanTune";
-        LOG_WARN("Actuator", m_status_reason);
+        follow_outside_change(active);
         return false;
+    }
+
+    void ActuatorManager::check_active_plan() {
+        GUID active{};
+        if (m_restore_needed && m_backend->active_scheme(active) == ERROR_SUCCESS &&
+            !IsEqualGUID(active, VIGILANTUNE_PLAN))
+            follow_outside_change(active);
+    }
+
+    void ActuatorManager::follow_outside_change(const GUID &active) {
+        if (m_status == PlanStatus::Active) {
+            m_status = PlanStatus::Paused;
+            m_status_reason = "Paused: power plan changed outside VigilanTune";
+            LOG_WARN("Actuator", m_status_reason);
+        }
+        if (IsEqualGUID(active, m_state.original_plan))
+            return;
+        // This is the user's plan now. Record it, so a start after an unclean exit does not undo the choice.
+        m_state.original_plan = active;
+        read_values(active, m_state.baseline); // only informative here; every start reads it again
+        if (!m_state_file.save(m_state))
+            LOG_WARN("Actuator", "The new power plan could not be recorded.");
     }
 
     bool ActuatorManager::apply_profile(const Profile &requested) {

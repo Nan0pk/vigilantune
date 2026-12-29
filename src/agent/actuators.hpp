@@ -36,6 +36,10 @@ namespace vigilantune {
         // Any failure stops all further writes and makes the status Inactive.
         bool apply_profile(const Profile &profile);
 
+        // Call regularly. Notices a plan chosen outside VigilanTune, stops writing and
+        // records it as the user's plan.
+        void check_active_plan();
+
         // Puts the user's plan back and records a clean exit; nothing is written after this.
         // A plan the user has switched to since is kept. Returns false if ours may still be active.
         bool shutdown();
@@ -53,6 +57,7 @@ namespace vigilantune {
         bool deactivate(const std::string &reason); // always false, so callers can return it
         // True while our plan is the active one. Pauses for good once it is not.
         bool own_plan_is_active();
+        void follow_outside_change(const GUID &active);
 
         std::shared_ptr<IPowerBackend> m_backend;
         StateFile m_state_file;
