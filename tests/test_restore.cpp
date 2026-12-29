@@ -173,6 +173,57 @@ TEST_F(Restore, TheLastPlanChosenWhileRunningSurvivesACrash) {
     EXPECT_TRUE(is_active(OTHER_PLAN));
 }
 
+// A game booster or vendor tool switches to its own plan, then puts back the one it found: ours.
+TEST_F(Restore, AToolThatSwitchesAwayAndBackDoesNotReplaceTheOriginal) {
+    {
+        ActuatorManager manager(backend, path);
+        backend->switch_plan_externally(OTHER_PLAN);
+        manager.check_active_plan();
+        ASSERT_TRUE(recorded_original(OTHER_PLAN));
+        backend->switch_plan_externally(VIGILANTUNE_PLAN);
+        manager.check_active_plan();
+        EXPECT_TRUE(recorded_original(USER_PLAN));
+        EXPECT_EQ(manager.status(), PlanStatus::Paused);
+    }
+    ActuatorManager next(backend, path);
+    EXPECT_TRUE(recorded_original(USER_PLAN));
+    // The same, but exiting before the return is noticed.
+    backend->switch_plan_externally(OTHER_PLAN);
+    next.check_active_plan();
+    backend->switch_plan_externally(VIGILANTUNE_PLAN);
+    EXPECT_TRUE(next.shutdown());
+    EXPECT_TRUE(is_active(USER_PLAN));
+    EXPECT_TRUE(recorded_original(USER_PLAN));
+}
+
+TEST_F(Restore, StartingWithOurPlanSelectedAfterACleanExitIsNotCleanWhileRunning) {
+    {
+        ActuatorManager first(backend, path);
+        ASSERT_TRUE(first.shutdown());
+    }
+    backend->switch_plan_externally(VIGILANTUNE_PLAN); // picked from the Windows plan list
+    {
+        ActuatorManager second(backend, path);
+        ASSERT_EQ(second.status(), PlanStatus::Active);
+        EXPECT_FALSE(recorded_clean());
+    }
+    backend->switch_plan_externally(GUID_TYPICAL_POWER_SAVINGS); // a crash, then the watchdog
+    ActuatorManager third(backend, path);
+    EXPECT_TRUE(recorded_original(USER_PLAN));
+}
+
+TEST_F(Restore, AFailedRecordIsRetriedAtTheNextCheck) {
+    ActuatorManager manager(backend, path);
+    const auto blocker = std::filesystem::path(path.wstring() + L".tmp");
+    std::filesystem::create_directory(blocker);
+    backend->switch_plan_externally(OTHER_PLAN);
+    manager.check_active_plan();
+    ASSERT_TRUE(recorded_original(USER_PLAN));
+    std::filesystem::remove(blocker);
+    manager.check_active_plan();
+    EXPECT_TRUE(recorded_original(OTHER_PLAN));
+}
+
 TEST_F(Restore, APlanChangeIsRecordedOnlyOnce) {
     ActuatorManager manager(backend, path);
     backend->switch_plan_externally(OTHER_PLAN);
@@ -193,7 +244,7 @@ TEST_F(Restore, CheckingAnUnchangedPlanDoesNothing) {
     EXPECT_EQ(manager.status(), PlanStatus::Active);
     EXPECT_EQ(std::filesystem::last_write_time(path), marked);
 
-    // Nor does it touch a plan that was never ours, or anything after shutdown.
+    // Nor does it record anything after shutdown.
     backend->before_activate = nullptr;
     ASSERT_TRUE(manager.shutdown());
     backend->switch_plan_externally(OTHER_PLAN);

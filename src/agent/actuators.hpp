@@ -58,10 +58,13 @@ namespace vigilantune {
         // True while our plan is the active one. Pauses for good once it is not.
         bool own_plan_is_active();
         void follow_outside_change(const GUID &active);
+        void record_users_plan(const GUID &plan);
 
         std::shared_ptr<IPowerBackend> m_backend;
         StateFile m_state_file;
         AgentState m_state;
+        GUID m_original_at_start{}; // what to restore while our plan is active
+        bool m_save_failure_logged = false;
         bool m_restore_needed = false; // the state file says we may have changed the active plan
         PlanStatus m_status = PlanStatus::Inactive;
         std::string m_status_reason;
