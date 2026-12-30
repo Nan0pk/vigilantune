@@ -41,6 +41,12 @@ jobs:
           Write-Host "Power plans unchanged:"
           Get-Content plans-after.txt
 
+      # Uses the real Windows power API, so it runs after the check above. A virtual machine
+      # is not a laptop: this proves the script works, not that a setting has any effect.
+      - name: Run the hardware script on this machine
+        shell: powershell
+        run: ./scripts/verify-hardware.ps1
+
       - name: Check SDK reference aliases against Windows
         shell: pwsh
         run: |
@@ -86,6 +92,7 @@ jobs:
           path: |
             build/src/agent/Release/VigilanTune.Agent.exe
             build/src/watchdog/Release/VigilanTune.Watchdog.exe
+            scripts/verify-hardware.ps1
           if-no-files-found: error
 
   format-check:

@@ -58,7 +58,7 @@ Update your task's row in the same PR that does the work. Status is one of
 | T1.3 | Own one plan | done | #10 |
 | T1.4 | Replace actuators and control rule (never split) | done | #11 |
 | T1.5 | Restore on exit | done | #12 |
-| T1.6 | Self-test and hardware script | todo | |
+| T1.6 | Self-test and hardware script | in review | #14 |
 | T1.7 | Hardware run (NEEDS HUMAN) | todo | |
 | T1.8 | Decide administrator rights | todo | |
 | **Gate 1** | Correct, safe actuation | closed | |

@@ -32,6 +32,9 @@ namespace vigilantune {
         // Any failure stops all further writes and makes the status Inactive.
         bool apply_profile(const Profile &profile);
 
+        // The values now stored in our plan.
+        bool read_applied(Profile &values) { return read_values(VIGILANTUNE_PLAN, values); }
+
         // Call regularly. Notices a plan chosen outside VigilanTune, stops writing and
         // records it as the user's plan.
         void check_active_plan();

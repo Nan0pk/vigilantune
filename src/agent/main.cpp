@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <iostream>
 #include <thread>
 #include <chrono>
 #include <atomic>
@@ -10,6 +11,7 @@
 #include "../shared/logger.hpp"
 #include "../shared/heartbeat.hpp"
 #include "actuators.hpp"
+#include "selftest.hpp"
 
 using namespace vigilantune;
 
@@ -111,7 +113,10 @@ std::string get_executable_directory() {
     return "";
 }
 
-int main() {
+int main(int argc, char *argv[]) {
+    const auto has_argument = [&](const char *name) {
+        return std::any_of(argv + 1, argv + argc, [&](const char *argument) { return std::string(argument) == name; });
+    };
     // 1. Initialize Anti-Throttling & Priority
     DisableEfficiencyMode();
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
@@ -154,6 +159,11 @@ int main() {
     else if (log_level == "FATAL")
         level = log::Level::FATAL;
     log::LoggerState::instance().setLevel(level);
+
+    if (has_argument("--selftest")) {
+        ActuatorManager actuators;
+        return run_selftest(actuators, std::cout, has_argument("--step") ? &std::cin : nullptr);
+    }
 
     static DWORD s_mainThreadId = GetCurrentThreadId();
 
