@@ -68,22 +68,26 @@ namespace vigilantune {
         m_state.original_plan = m_original_at_start = active;
         if (!read_values(active, m_state.baseline))
             return deactivate("the current plan's processor settings could not be read");
-        m_state.owns_plan = plan_exists;
+        // The ID is free, or the plan there is ours. Claim it before touching it, so a crash at any point
+        // below leaves a plan the next start recognises.
+        m_state.owns_plan = true;
         if (!m_state_file.save(m_state))
             return deactivate("the original power plan could not be recorded");
         m_restore_needed = true;
 
-        if (!plan_exists) {
-            GUID created{};
-            const DWORD result = m_backend->duplicate_scheme(m_state.original_plan, &VIGILANTUNE_PLAN, created);
-            if (result != ERROR_SUCCESS)
-                return deactivate("the VigilanTune plan could not be created, error " + std::to_string(result));
-            m_state.owns_plan = true;
-            if (!m_state_file.save(m_state)) {
-                // Without the record the plan could not be recognised later. We made it just now, so undo it.
-                m_backend->delete_scheme(VIGILANTUNE_PLAN);
-                return deactivate("ownership of the VigilanTune plan could not be recorded");
+        // Always start from a fresh copy. An old one would bring back outdated sleep and screen timeouts.
+        if (plan_exists && m_backend->delete_scheme(VIGILANTUNE_PLAN) != ERROR_SUCCESS)
+            return deactivate("the old VigilanTune plan could not be replaced");
+        GUID created{};
+        const DWORD created_result = m_backend->duplicate_scheme(active, &VIGILANTUNE_PLAN, created);
+        if (created_result != ERROR_SUCCESS) {
+            if (created_result == ERROR_ALREADY_EXISTS && !plan_exists) {
+                // Someone else took the ID since we looked, so the claim is wrong. If our own old plan
+                // was there, it is what is still in the way, and it stays ours.
+                m_state.owns_plan = false;
+                m_state_file.save(m_state);
             }
+            return deactivate("the VigilanTune plan could not be created, error " + std::to_string(created_result));
         }
         if (m_backend->set_friendly_name(VIGILANTUNE_PLAN, L"VigilanTune") != ERROR_SUCCESS)
             LOG_WARN("Actuator", "The VigilanTune plan could not be named.");

@@ -138,7 +138,7 @@ TEST_F(PlanOwnership, AForeignActivePlanAtOurIdIsLeftAlone) {
     EXPECT_EQ(plan_count(), 1u);
 }
 
-TEST_F(PlanOwnership, AnInterruptedCreationIsNotProofOfOwnership) {
+TEST_F(PlanOwnership, AStateFileWithoutTheClaimIsNotProofOfOwnership) {
     ASSERT_TRUE(file.save({user_plan(), false, SEEDED}));
     backend->add_scheme(VIGILANTUNE_PLAN, L"My plan");
     ActuatorManager manager(backend, path);
@@ -178,7 +178,7 @@ TEST_F(PlanOwnership, AfterACrashTheRecordedOriginalIsKept) {
     EXPECT_EQ(state->baseline, SEEDED);
 }
 
-TEST_F(PlanOwnership, OurPlanIsReusedForANewOriginal) {
+TEST_F(PlanOwnership, OurPlanIsCopiedAgainFromANewOriginal) {
     { ActuatorManager first(backend, path); }
     backend->add_scheme(user_plan(1), L"Other");
     backend->seed_setting(user_plan(1), power_settings::processor_subgroup, power_settings::energy_preference, 10, 20);
@@ -219,11 +219,62 @@ TEST_F(PlanOwnership, OurPlanIsNotActivatedWhenANewOriginalCannotBeRecorded) {
     expect_untouched(second, 2);
 }
 
-TEST_F(PlanOwnership, ANewPlanIsRemovedWhenOwnershipCannotBeRecorded) {
-    backend->after_duplicate = [&] { block_saving(); };
+TEST_F(PlanOwnership, AnIdTakenAtTheLastMomentIsNotClaimed) {
+    backend->fail_duplicate = ERROR_ALREADY_EXISTS;
     ActuatorManager manager(backend, path);
     expect_untouched(manager, 1);
-    EXPECT_FALSE(backend->has_scheme(VIGILANTUNE_PLAN));
+    ASSERT_TRUE(file.load());
+    EXPECT_FALSE(file.load()->owns_plan);
+}
+
+TEST_F(PlanOwnership, AnOldCopyThatIsSlowToDisappearStaysOurs) {
+    { ActuatorManager first(backend, path); }
+    backend->switch_plan_externally(user_plan());
+    backend->fail_duplicate = ERROR_ALREADY_EXISTS;
+    {
+        ActuatorManager second(backend, path);
+        EXPECT_EQ(second.status(), PlanStatus::Inactive);
+    }
+    ASSERT_TRUE(file.load());
+    EXPECT_TRUE(file.load()->owns_plan);
+    backend->fail_duplicate = ERROR_SUCCESS;
+    ActuatorManager third(backend, path);
+    EXPECT_EQ(third.status(), PlanStatus::Active);
+}
+
+TEST_F(PlanOwnership, AnOldCopyThatCannotBeReplacedIsNotUsed) {
+    { ActuatorManager first(backend, path); }
+    backend->switch_plan_externally(user_plan());
+    backend->fail_delete = ERROR_ACCESS_DENIED;
+    ActuatorManager second(backend, path);
+    expect_untouched(second, 2);
+
+    // It is still ours, so a later start can replace it.
+    backend->fail_delete = ERROR_SUCCESS;
+    ActuatorManager third(backend, path);
+    EXPECT_EQ(third.status(), PlanStatus::Active);
+}
+
+// Every setting must follow the user's plan, not only the two we change.
+TEST_F(PlanOwnership, EveryStartTakesAFreshCopyOfTheUsersPlan) {
+    const GUID sleep = {0x238c9fa8, 0x0aad, 0x41ed, {0x83, 0xf4, 0x97, 0xbe, 0x24, 0x2c, 0x8f, 0x20}};
+    const GUID timeout = {0x29f6c1db, 0x86da, 0x48c5, {0x9f, 0xdb, 0xf2, 0xb6, 0x7b, 0x1f, 0x44, 0xda}};
+    const auto timeout_in_ours = [&] {
+        DWORD value = 12345;
+        backend->read_value(VIGILANTUNE_PLAN, sleep, timeout, PowerSource::AC, value);
+        return value;
+    };
+    backend->seed_setting(user_plan(), sleep, timeout, 600, 300);
+    {
+        ActuatorManager first(backend, path);
+        EXPECT_EQ(timeout_in_ours(), 600u);
+        ASSERT_TRUE(first.shutdown());
+    }
+    backend->seed_setting(user_plan(), sleep, timeout, 0, 0); // the user chooses "never sleep"
+    ActuatorManager second(backend, path);
+    EXPECT_EQ(second.status(), PlanStatus::Active);
+    EXPECT_EQ(timeout_in_ours(), 0u);
+    EXPECT_EQ(plan_count(), 2u);
 }
 
 TEST_F(PlanOwnership, NothingChangesWhenTheBaselineCannotBeRead) {

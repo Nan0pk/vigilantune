@@ -8,10 +8,6 @@
 #include "state.hpp"
 
 namespace vigilantune {
-    // The one power plan VigilanTune owns: {7FBDC34D-3932-414F-8E34-4C5E095A6E4B}
-    inline constexpr GUID VIGILANTUNE_PLAN = {
-        0x7fbdc34d, 0x3932, 0x414f, {0x8e, 0x34, 0x4c, 0x5e, 0x09, 0x5a, 0x6e, 0x4b}};
-
     enum class PlanStatus {
         Active,  // our plan is active and may be written
         Paused,  // another plan became active while running; no more writes
