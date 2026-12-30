@@ -227,6 +227,21 @@ TEST_F(PlanOwnership, AnIdTakenAtTheLastMomentIsNotClaimed) {
     EXPECT_FALSE(file.load()->owns_plan);
 }
 
+TEST_F(PlanOwnership, AnOldCopyThatIsSlowToDisappearStaysOurs) {
+    { ActuatorManager first(backend, path); }
+    backend->switch_plan_externally(user_plan());
+    backend->fail_duplicate = ERROR_ALREADY_EXISTS;
+    {
+        ActuatorManager second(backend, path);
+        EXPECT_EQ(second.status(), PlanStatus::Inactive);
+    }
+    ASSERT_TRUE(file.load());
+    EXPECT_TRUE(file.load()->owns_plan);
+    backend->fail_duplicate = ERROR_SUCCESS;
+    ActuatorManager third(backend, path);
+    EXPECT_EQ(third.status(), PlanStatus::Active);
+}
+
 TEST_F(PlanOwnership, AnOldCopyThatCannotBeReplacedIsNotUsed) {
     { ActuatorManager first(backend, path); }
     backend->switch_plan_externally(user_plan());
