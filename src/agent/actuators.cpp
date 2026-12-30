@@ -81,8 +81,9 @@ namespace vigilantune {
         GUID created{};
         const DWORD created_result = m_backend->duplicate_scheme(active, &VIGILANTUNE_PLAN, created);
         if (created_result != ERROR_SUCCESS) {
-            if (created_result == ERROR_ALREADY_EXISTS) {
-                // Someone else took the ID since we looked, so the claim is wrong.
+            if (created_result == ERROR_ALREADY_EXISTS && !plan_exists) {
+                // Someone else took the ID since we looked, so the claim is wrong. If our own old plan
+                // was there, it is what is still in the way, and it stays ours.
                 m_state.owns_plan = false;
                 m_state_file.save(m_state);
             }

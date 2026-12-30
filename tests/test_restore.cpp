@@ -373,10 +373,8 @@ TEST(RestoreAfterACrash, WorksFromEveryPoint) {
                 GUID active{};
                 backend->active_scheme(active);
                 ASSERT_TRUE(IsEqualGUID(active, USER_PLAN));
-                DWORD value = 0;
-                backend->read_value(USER_PLAN, power_settings::processor_subgroup, power_settings::energy_preference,
-                                    PowerSource::AC, value);
-                ASSERT_EQ(value, 33u);
+                for (const GUID &target : backend->write_targets())
+                    ASSERT_TRUE(IsEqualGUID(target, VIGILANTUNE_PLAN));
                 std::vector<GUID> plans;
                 backend->enumerate_schemes(plans);
                 ASSERT_EQ(plans.size(), 3u);
