@@ -41,6 +41,32 @@ jobs:
           Write-Host "Power plans unchanged:"
           Get-Content plans-after.txt
 
+      # Uses the real Windows power API, so it runs after the check above. A virtual machine
+      # is not a laptop: this proves the script works, not that a setting has any effect.
+      - name: Run the hardware script on this machine
+        shell: powershell
+        run: ./scripts/verify-hardware.ps1
+
+      - name: Check that the plan comes back when the script is killed midway
+        shell: powershell
+        run: |
+          $ours = '7fbdc34d-3932-414f-8e34-4c5e095a6e4b'
+          function Get-Active { [regex]::Match((powercfg /getactivescheme) -join '', '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}').Value }
+          $original = Get-Active
+          if ($original -eq $ours) { throw 'Our plan was already active.' }
+          $killed = $false
+          for ($try = 1; ($try -le 5) -and -not $killed; $try++) {
+            $run = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts\verify-hardware.ps1', '-ReportPath', "$env:RUNNER_TEMP\killed.txt"
+            while (-not $run.HasExited) {
+              if ((Get-Active) -eq $ours) { Stop-Process -Id $run.Id -Force; $killed = $true; break }
+            }
+          }
+          if (-not $killed) { throw 'The script was never caught while our plan was active.' }
+          for ($i = 0; ($i -lt 40) -and (Get-Process VigilanTune.Agent -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+          $after = Get-Active
+          Write-Host "Killed midway. Plan before: $original, after: $after"
+          if ($after -ne $original) { powercfg /setactive $original; throw 'The original plan did not come back.' }
+
       - name: Check SDK reference aliases against Windows
         shell: pwsh
         run: |
@@ -86,6 +112,7 @@ jobs:
           path: |
             build/src/agent/Release/VigilanTune.Agent.exe
             build/src/watchdog/Release/VigilanTune.Watchdog.exe
+            scripts/verify-hardware.ps1
           if-no-files-found: error
 
   format-check:
