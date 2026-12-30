@@ -7,6 +7,7 @@
 # profiles, and returns to your plan. It does this twice. Your plan is never edited. A plan named
 # "VigilanTune" stays in the list; you may delete it afterwards.
 # The report is printed and saved as vigilantune-report.txt in the current folder.
+# It lists the names of your power plans. Your Windows user name is hidden.
 
 param(
     [string]$AgentPath,
@@ -28,6 +29,16 @@ $report = New-Object System.Collections.Generic.List[string]
 $script:failures = 0
 
 function Add-Line([string]$Text = "") { $report.Add($Text) }
+
+# The report is meant to be shared.
+function Hide-UserName([string]$Text) {
+    foreach ($private in $env:USERPROFILE, $env:USERNAME) {
+        if ($private -and $private.Length -gt 2) {
+            $Text = [regex]::Replace($Text, [regex]::Escape($private), "<user>", "IgnoreCase")
+        }
+    }
+    return $Text
+}
 
 function Add-Check([string]$Name, [bool]$Passed, [string]$Detail = "") {
     if (-not $Passed) { $script:failures++ }
@@ -66,7 +77,7 @@ function Get-MachineFact([scriptblock]$Read) {
 
 function Find-Agent {
     if ($AgentPath) { return (Resolve-Path -LiteralPath $AgentPath).Path }
-    $found = @(Get-ChildItem -LiteralPath (Split-Path -Parent $PSScriptRoot) -Recurse -File -Filter "VigilanTune.Agent.exe" |
+    $found = @(Get-ChildItem -LiteralPath (Split-Path -Parent $PSScriptRoot) -Recurse -File -Filter "VigilanTune.Agent.exe" -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -notmatch "uninstall-fixture" })
     if ($found.Count -ne 1) {
         throw "Found $($found.Count) copies of VigilanTune.Agent.exe near this script. Pass the right one with -AgentPath."
@@ -76,7 +87,7 @@ function Find-Agent {
 
 function Read-Step($Reader) {
     $task = $Reader.ReadLineAsync()
-    if (-not $task.Wait($StepTimeoutMs)) { throw "The self-test gave no answer for $($StepTimeoutMs / 1000) seconds." }
+    if (-not $task.Wait($StepTimeoutMs)) { throw "The self-test gave no answer for $($StepTimeoutMs / 1000) seconds. If Windows showed a message about a missing DLL, install the Microsoft Visual C++ Redistributable (x64)." }
     return $task.Result
 }
 
@@ -90,8 +101,13 @@ function Invoke-SelfTest([string]$Round) {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    # A console of its own, so closing this window or pressing Ctrl+C does not kill it. Its input
+    # then ends, and it finishes and restores the plan by itself.
+    $start.CreateNoWindow = $true
     $start.EnvironmentVariables["__COMPAT_LAYER"] = "RunAsInvoker"
-    $process = [System.Diagnostics.Process]::Start($start)
+    $previousLayer = $env:__COMPAT_LAYER
+    $env:__COMPAT_LAYER = "RunAsInvoker"
+    try { $process = [System.Diagnostics.Process]::Start($start) } finally { $env:__COMPAT_LAYER = $previousLayer }
     $script:process = $process
     $log = $process.StandardError.ReadToEndAsync()
 
@@ -108,6 +124,10 @@ function Invoke-SelfTest([string]$Round) {
             Add-Check "${Round}, ${name}: Windows shows the same values" (($windows -join ",") -eq ($said -join ",")) `
                 "energy preference $($energy -join '/'), boost mode $($boost -join '/'), mains/battery"
             Add-Check "${Round}, ${name}: VigilanTune's own plan is the active one" ((Get-ActivePlan) -eq $OurPlan)
+            if ($name -eq "Balanced") {
+                Add-Check "${Round}, Balanced: same values as your own plan" (($windows -join ",") -eq ($ownValues -join ",")) `
+                    "yours: energy preference $($ownValues[0])/$($ownValues[1]), boost mode $($ownValues[2])/$($ownValues[3])"
+            }
             $seen[$name] = $windows
             $process.StandardInput.WriteLine("next")
         } elseif ($line -eq "RESTORE PASS") {
@@ -131,6 +151,7 @@ function Invoke-SelfTest([string]$Round) {
 
 $originalPlan = $null
 $script:process = $null
+$finished = $false
 try {
     if (@(Get-Process -Name "VigilanTune.Agent", "VigilanTune.Watchdog" -ErrorAction SilentlyContinue).Count -gt 0) {
         throw "VigilanTune is running. Close it first, then run this script again."
@@ -158,11 +179,18 @@ try {
     }
     $plansBefore = Get-PlanIds
     $contentBefore = (Invoke-PowerCfg /qh $originalPlan) -join "`n"
+    $ownValues = @(Get-SettingValues $originalPlan $EnergyPreference) + @(Get-SettingValues $originalPlan $BoostMode)
+    if ($ownValues.Count -ne 4) { throw "Windows does not show the two processor settings in your plan." }
     Add-Line
     Add-Line "Active plan before: $originalPlan"
     Add-Line "Plans before:"
     Invoke-PowerCfg /list | ForEach-Object { Add-Line "  $_" }
     Add-Line
+
+    Write-Host "Checking. This takes about a minute; please leave this window open."
+    Write-Host "If it closes before the report appears, your plan should come back by itself. To be sure, run:"
+    Write-Host "  powercfg /setactive $originalPlan"
+    Write-Host ""
 
     # Twice, because only the second start has to replace the plan left by an earlier one.
     foreach ($round in "First run", "Second run") {
@@ -183,11 +211,16 @@ try {
     Add-Check "No plan was added except VigilanTune's own" `
         (@($plansAfter | Where-Object { ($plansBefore -notcontains $_) -and ($_ -ne $OurPlan) }).Count -eq 0)
     Add-Check "Nothing in your original plan changed" (((Invoke-PowerCfg /qh $originalPlan) -join "`n") -eq $contentBefore)
+    $finished = $true
 } catch {
     Add-Check "The script ran to the end" $false $_.Exception.Message
 } finally {
     if ($script:process -and -not $script:process.HasExited) {
-        try { $script:process.Kill(); [void]$script:process.WaitForExit(5000) } catch { Add-Line "The self-test could not be stopped." }
+        # Let it restore the plan itself first.
+        try {
+            $script:process.StandardInput.Close()
+            if (-not $script:process.WaitForExit(5000)) { $script:process.Kill(); [void]$script:process.WaitForExit(5000) }
+        } catch { Add-Line "The self-test could not be stopped." }
     }
     # Whatever went wrong above, do not leave the user on our plan.
     if ($originalPlan) {
@@ -200,9 +233,12 @@ try {
             Add-Check "Your original plan could be restored" $false "in Windows, choose the plan $originalPlan yourself"
         }
     }
+    if (-not $finished) { Add-Check "Every check was done" $false "the script was stopped early" }
     Add-Line
+    Add-Line "PASS means Windows stored the settings and your plan came back. It does not measure speed or battery life."
     Add-Line $(if ($script:failures -eq 0) { "RESULT: PASS" } else { "RESULT: FAIL ($($script:failures) failed)" })
-    $report | ForEach-Object { Write-Host $_ }
-    try { $report | Set-Content -LiteralPath $ReportPath -Encoding UTF8 } catch { Write-Host "The report could not be saved: $_" }
+    $shared = @($report | ForEach-Object { Hide-UserName $_ })
+    $shared | ForEach-Object { Write-Host $_ }
+    try { $shared | Set-Content -LiteralPath $ReportPath -Encoding UTF8 } catch { Write-Host (Hide-UserName "The report could not be saved: $_") }
 }
 exit $(if ($script:failures -eq 0) { 0 } else { 1 })
