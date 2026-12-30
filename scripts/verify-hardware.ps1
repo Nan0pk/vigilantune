@@ -4,7 +4,7 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\verify-hardware.ps1
 #
 # It switches to VigilanTune's own power plan for a few seconds, tries three
-# profiles, and returns to your plan. Your plan is never edited. A plan named
+# profiles, and returns to your plan. It does this twice. Your plan is never edited. A plan named
 # "VigilanTune" stays in the list; you may delete it afterwards.
 # The report is printed and saved as vigilantune-report.txt in the current folder.
 
@@ -80,8 +80,57 @@ function Read-Step($Reader) {
     return $task.Result
 }
 
+function Invoke-SelfTest([string]$Round) {
+    # The program asks for administrator rights for now. Whether it needs them is one of the
+    # questions this script answers, so start it with the rights of this window.
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $agent
+    $start.Arguments = "--selftest --step"
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.EnvironmentVariables["__COMPAT_LAYER"] = "RunAsInvoker"
+    $process = [System.Diagnostics.Process]::Start($start)
+    $script:process = $process
+    $log = $process.StandardError.ReadToEndAsync()
+
+    $seen = @{}
+    $restored = $false
+    while ($null -ne ($line = Read-Step $process.StandardOutput)) {
+        Add-Line "self-test: $line"
+        if ($line -match "^PROFILE (\w+) PASS epp_ac=(\d+) epp_dc=(\d+) boost_ac=(\d+) boost_dc=(\d+)$") {
+            $name = $Matches[1]
+            $said = @([int64]$Matches[2], [int64]$Matches[3], [int64]$Matches[4], [int64]$Matches[5])
+            $energy = Get-SettingValues $OurPlan $EnergyPreference
+            $boost = Get-SettingValues $OurPlan $BoostMode
+            $windows = @($energy) + @($boost)
+            Add-Check "${Round}, ${name}: Windows shows the same values" (($windows -join ",") -eq ($said -join ",")) `
+                "energy preference $($energy -join '/'), boost mode $($boost -join '/'), mains/battery"
+            Add-Check "${Round}, ${name}: VigilanTune's own plan is the active one" ((Get-ActivePlan) -eq $OurPlan)
+            $seen[$name] = $windows
+            $process.StandardInput.WriteLine("next")
+        } elseif ($line -eq "RESTORE PASS") {
+            $restored = $true
+        }
+    }
+    if (-not $process.WaitForExit($StepTimeoutMs)) { throw "The self-test did not end." }
+    Add-Check "${Round}: self-test finished without errors" (($process.ExitCode -eq 0) -and $restored) "exit code $($process.ExitCode)"
+    if ($process.ExitCode -ne 0) {
+        # Only these lines: others contain folder names, and so the user name.
+        $log.Result -split "`r?`n" | Where-Object { $_ -match "\[Actuator\]" } | ForEach-Object { Add-Line "  log: $_" }
+    }
+
+    Add-Check "${Round}: all three profiles ran" ($seen.Count -eq 3)
+    if ($seen.ContainsKey("Efficiency") -and $seen.ContainsKey("Performance")) {
+        $low = $seen["Efficiency"]; $high = $seen["Performance"]
+        Add-Check "${Round}: profiles differ on mains" (($low[0] -ne $high[0]) -or ($low[2] -ne $high[2]))
+        Add-Check "${Round}: profiles differ on battery" (($low[1] -ne $high[1]) -or ($low[3] -ne $high[3]))
+    }
+}
+
 $originalPlan = $null
-$process = $null
+$script:process = $null
 try {
     if (@(Get-Process -Name "VigilanTune.Agent", "VigilanTune.Watchdog" -ErrorAction SilentlyContinue).Count -gt 0) {
         throw "VigilanTune is running. Close it first, then run this script again."
@@ -115,50 +164,12 @@ try {
     Invoke-PowerCfg /list | ForEach-Object { Add-Line "  $_" }
     Add-Line
 
-    # The program asks for administrator rights for now. Whether it needs them is one of the
-    # questions this script answers, so start it with the rights of this window.
-    $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = $agent
-    $start.Arguments = "--selftest --step"
-    $start.UseShellExecute = $false
-    $start.RedirectStandardInput = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $start.EnvironmentVariables["__COMPAT_LAYER"] = "RunAsInvoker"
-    $process = [System.Diagnostics.Process]::Start($start)
-    $log = $process.StandardError.ReadToEndAsync()
-
-    $seen = @{}
-    $restored = $false
-    while ($null -ne ($line = Read-Step $process.StandardOutput)) {
-        Add-Line "self-test: $line"
-        if ($line -match "^PROFILE (\w+) PASS epp_ac=(\d+) epp_dc=(\d+) boost_ac=(\d+) boost_dc=(\d+)$") {
-            $name = $Matches[1]
-            $said = @([int64]$Matches[2], [int64]$Matches[3], [int64]$Matches[4], [int64]$Matches[5])
-            $energy = Get-SettingValues $OurPlan $EnergyPreference
-            $boost = Get-SettingValues $OurPlan $BoostMode
-            $windows = @($energy) + @($boost)
-            Add-Check "${name}: Windows shows the same values" (($windows -join ",") -eq ($said -join ",")) `
-                "energy preference $($energy -join '/'), boost mode $($boost -join '/'), mains/battery"
-            Add-Check "${name}: VigilanTune's own plan is the active one" ((Get-ActivePlan) -eq $OurPlan)
-            $seen[$name] = $windows
-            $process.StandardInput.WriteLine("next")
-        } elseif ($line -eq "RESTORE PASS") {
-            $restored = $true
-        }
-    }
-    if (-not $process.WaitForExit($StepTimeoutMs)) { throw "The self-test did not end." }
-    Add-Check "Self-test finished without errors" (($process.ExitCode -eq 0) -and $restored) "exit code $($process.ExitCode)"
-    if ($process.ExitCode -ne 0) {
-        # Only these lines: others contain folder names, and so the user name.
-        $log.Result -split "`r?`n" | Where-Object { $_ -match "\[Actuator\]" } | ForEach-Object { Add-Line "  log: $_" }
-    }
-
-    Add-Check "All three profiles ran" ($seen.Count -eq 3)
-    if ($seen.ContainsKey("Efficiency") -and $seen.ContainsKey("Performance")) {
-        $low = $seen["Efficiency"]; $high = $seen["Performance"]
-        Add-Check "Profiles differ on mains" (($low[0] -ne $high[0]) -or ($low[2] -ne $high[2]))
-        Add-Check "Profiles differ on battery" (($low[1] -ne $high[1]) -or ($low[3] -ne $high[3]))
+    # Twice, because only the second start has to replace the plan left by an earlier one.
+    foreach ($round in "First run", "Second run") {
+        Add-Line "${round}:"
+        Invoke-SelfTest $round
+        Add-Check "${round}: your original plan is active again" ((Get-ActivePlan) -eq $originalPlan)
+        Add-Line
     }
 
     $activeAfter = Get-ActivePlan
@@ -168,7 +179,6 @@ try {
     Add-Line "Plans after:"
     Invoke-PowerCfg /list | ForEach-Object { Add-Line "  $_" }
     Add-Line
-    Add-Check "Your original plan is active again" ($activeAfter -eq $originalPlan)
     Add-Check "None of your plans disappeared" (@($plansBefore | Where-Object { $plansAfter -notcontains $_ }).Count -eq 0)
     Add-Check "No plan was added except VigilanTune's own" `
         (@($plansAfter | Where-Object { ($plansBefore -notcontains $_) -and ($_ -ne $OurPlan) }).Count -eq 0)
@@ -176,8 +186,8 @@ try {
 } catch {
     Add-Check "The script ran to the end" $false $_.Exception.Message
 } finally {
-    if ($process -and -not $process.HasExited) {
-        try { $process.Kill(); [void]$process.WaitForExit(5000) } catch { Add-Line "The self-test could not be stopped." }
+    if ($script:process -and -not $script:process.HasExited) {
+        try { $script:process.Kill(); [void]$script:process.WaitForExit(5000) } catch { Add-Line "The self-test could not be stopped." }
     }
     # Whatever went wrong above, do not leave the user on our plan.
     if ($originalPlan) {
