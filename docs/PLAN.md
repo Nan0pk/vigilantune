@@ -57,7 +57,7 @@ Update your task's row in the same PR that does the work. Status is one of
 | T1.2 | Settings from SDK symbols, checked in CI | done | #8 |
 | T1.3 | Own one plan | done | #10 |
 | T1.4 | Replace actuators and control rule (never split) | done | #11 |
-| T1.5 | Restore on exit | in review | #12 |
+| T1.5 | Restore on exit | done | #12 |
 | T1.6 | Self-test and hardware script | todo | |
 | T1.7 | Hardware run (NEEDS HUMAN) | todo | |
 | T1.8 | Decide administrator rights | todo | |
@@ -171,6 +171,8 @@ named below, so nothing of value is lost.
 | N9 | The branch's `GEMINI.md` orders agents to keep the 50-500 ms loop, the zero-allocation hot path and ONNX | branch `GEMINI.md` | Replaced by `AGENTS.md` (T0.1). |
 | N10 | The value is unproven, and Windows keeps adding the same features: power modes, Energy Saver, Efficiency mode, and a Low Latency Profile from the June 2026 update ([source](https://www.thewindowsclub.com/enable-processor-performance-boost-mode-in-windows)). EnergyStar already does the governor's job ([source](https://github.com/imbushuo/EnergyStar)). | | Prove it beats Windows before packaging (Phase 4). |
 | N11 | The agent's window is message-only (`HWND_MESSAGE`), and such windows do not receive broadcast messages ([source](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features)). Sleep and wake are broadcast, so the pause on suspend probably never runs. Sign-out is at risk too: on Windows 7 to 10, Microsoft documents that a console program that loads `user32.dll` gets no `CTRL_LOGOFF_EVENT` or `CTRL_SHUTDOWN_EVENT`, and says to use a hidden window instead ([source](https://learn.microsoft.com/en-us/windows/console/setconsolectrlhandler)). Found by reading the code on 2026-12-25; not confirmed on Windows. | `agent/main.cpp` 141, 234 | T2.4 could look finished while the user's plan is never restored at sign-out. |
+| N12 | After any agent crash the watchdog activated Balanced, even when our plan was not active. An early crash could then make Balanced the recorded original. Now it acts only when our plan is active. T2.3 step 6 still replaces it with a restore from `state.json`. | `watchdog/main.cpp` | The user could end up on Balanced instead of their own plan. |
+| N13 | While our plan is active, changes the user makes to sleep or screen timeouts in Windows go into our copy, and are lost when their own plan returns. Not solved. | `actuators.cpp` | Needs an owner decision before 1.0: copy such changes back, or tell the user. |
 
 ## What version 1.0 is
 
@@ -346,7 +348,9 @@ boost mode, proves each write, and restores the user's plan on exit.
    plan at our fixed GUID cannot be established, enter an inactive state without
    changing or deleting that plan.
 4. Duplicate the original into our fixed GUID from the reference table and name
-   it "VigilanTune". Reuse an existing plan only after verifying its ownership.
+   it "VigilanTune". Replace an existing plan with a fresh copy at every start,
+   and only after verifying its ownership. Reusing it would bring back the sleep
+   and screen timeouts of an older copy.
 5. Read the original's EPP and boost values for mains and battery and store them
    as the baseline.
 6. Activate our plan.

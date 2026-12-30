@@ -14,8 +14,9 @@ namespace vigilantune {
         bool operator==(const PowerBaseline &) const = default;
     };
 
-    // What must survive a restart. `owns_plan` is the only proof that the plan at our fixed
-    // GUID was created by us; a plan's name never is.
+    // What must survive a restart. `owns_plan` is the only proof that a plan at our fixed
+    // GUID is ours; a plan's name never is. It is set just before we create the plan, once the GUID is
+    // known to be free.
     struct AgentState {
         GUID original_plan{};
         bool owns_plan = false;

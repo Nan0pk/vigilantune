@@ -4,6 +4,10 @@
 #include <vector>
 
 namespace vigilantune {
+    // The one power plan VigilanTune owns: {7FBDC34D-3932-414F-8E34-4C5E095A6E4B}
+    inline constexpr GUID VIGILANTUNE_PLAN = {
+        0x7fbdc34d, 0x3932, 0x414f, {0x8e, 0x34, 0x4c, 0x5e, 0x09, 0x5a, 0x6e, 0x4b}};
+
     enum class PowerSource { AC, DC };
 
     class IPowerBackend {
@@ -22,6 +26,12 @@ namespace vigilantune {
                                   DWORD value) = 0;
         virtual DWORD enumerate_settings(const GUID &scheme, const GUID &subgroup, std::vector<GUID> &settings) = 0;
     };
+
+    enum class FailSafeResult { NotNeeded, Applied, Failed };
+    // After the agent died: activates `fallback`, but only if our plan is the active one.
+    // Any other plan belongs to the user and stays.
+    FailSafeResult apply_fail_safe(IPowerBackend &backend, const GUID &fallback);
+
     class Win32PowerBackend final : public IPowerBackend {
       public:
         DWORD active_scheme(GUID &scheme) override;

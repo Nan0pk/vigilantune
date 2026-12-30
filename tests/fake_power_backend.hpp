@@ -35,6 +35,11 @@ namespace vigilantune {
             return it == scheme.settings.end() ? nullptr : &*it;
         }
 
+        void called() {
+            if (on_call)
+                on_call();
+        }
+
       public:
         FakePowerBackend(const GUID &initial, const std::wstring &name) : active_(initial) {
             schemes_.push_back({initial, name, {}});
@@ -49,7 +54,9 @@ namespace vigilantune {
         size_t write_attempts = 0;
         std::function<void(const GUID &)> before_activate;
         std::function<void()> after_write;
-        std::function<void()> after_duplicate;
+        // Called first by every operation. Throwing stands for the process dying at that point.
+        std::function<void()> on_call;
+        DWORD fail_delete = ERROR_SUCCESS;
 
         size_t write_count() const { return write_targets_.size(); }
         const std::vector<GUID> &write_targets() const { return write_targets_; }
@@ -76,18 +83,21 @@ namespace vigilantune {
             return ERROR_SUCCESS;
         }
         DWORD active_scheme(GUID &scheme) override {
+            called();
             if (fail_active != ERROR_SUCCESS)
                 return fail_active;
             scheme = active_;
             return ERROR_SUCCESS;
         }
         DWORD enumerate_schemes(std::vector<GUID> &schemes) override {
+            called();
             schemes.clear();
             for (const auto &scheme : schemes_)
                 schemes.push_back(scheme.id);
             return ERROR_SUCCESS;
         }
         DWORD friendly_name(const GUID &scheme, std::wstring &name) override {
+            called();
             const auto *plan = find_scheme(scheme);
             if (!plan)
                 return ERROR_FILE_NOT_FOUND;
@@ -95,6 +105,7 @@ namespace vigilantune {
             return ERROR_SUCCESS;
         }
         DWORD duplicate_scheme(const GUID &source, const GUID *destination, GUID &result) override {
+            called();
             if (fail_duplicate != ERROR_SUCCESS)
                 return fail_duplicate;
             auto *source_plan = find_scheme(source);
@@ -112,11 +123,10 @@ namespace vigilantune {
             copy.id = id;
             schemes_.push_back(std::move(copy));
             result = id;
-            if (after_duplicate)
-                after_duplicate();
             return ERROR_SUCCESS;
         }
         DWORD set_active_scheme(const GUID &scheme) override {
+            called();
             if (before_activate)
                 before_activate(scheme);
             if (fail_activate != ERROR_SUCCESS)
@@ -127,6 +137,9 @@ namespace vigilantune {
             return ERROR_SUCCESS;
         }
         DWORD delete_scheme(const GUID &scheme) override {
+            called();
+            if (fail_delete != ERROR_SUCCESS)
+                return fail_delete;
             if (IsEqualGUID(active_, scheme))
                 return ERROR_ACCESS_DENIED;
             const auto it = std::find_if(schemes_.begin(), schemes_.end(),
@@ -137,6 +150,7 @@ namespace vigilantune {
             return ERROR_SUCCESS;
         }
         DWORD set_friendly_name(const GUID &scheme, const std::wstring &name) override {
+            called();
             auto *plan = find_scheme(scheme);
             if (!plan)
                 return ERROR_FILE_NOT_FOUND;
@@ -145,6 +159,7 @@ namespace vigilantune {
         }
         DWORD read_value(const GUID &scheme, const GUID &subgroup, const GUID &setting, PowerSource source,
                          DWORD &value) override {
+            called();
             auto *plan = find_scheme(scheme);
             auto *entry = plan ? find_setting(*plan, subgroup, setting) : nullptr;
             if (!entry)
@@ -154,6 +169,7 @@ namespace vigilantune {
         }
         DWORD write_value(const GUID &scheme, const GUID &subgroup, const GUID &setting, PowerSource source,
                           DWORD value) override {
+            called();
             auto *plan = find_scheme(scheme);
             if (!plan)
                 return ERROR_FILE_NOT_FOUND;
@@ -171,6 +187,7 @@ namespace vigilantune {
             return ERROR_SUCCESS;
         }
         DWORD enumerate_settings(const GUID &scheme, const GUID &subgroup, std::vector<GUID> &settings) override {
+            called();
             if (fail_enumerate != ERROR_SUCCESS)
                 return fail_enumerate;
             auto *plan = find_scheme(scheme);

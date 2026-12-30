@@ -170,12 +170,18 @@ int main(int argc, char *argv[]) {
                                                                   << "). Recovery attempt " << recoveryCount << "/"
                                                                   << maxRecoveries << "...");
 
-        // Immediate Fail-Safe Assertion: Reset system power scheme to Balanced
+        // Do not leave our plan active without an agent. The agent restores the user's plan when it restarts.
         Win32PowerBackend power_backend;
-        if (power_backend.set_active_scheme(config::FAILSAFE_SCHEME_GUID) == ERROR_SUCCESS) {
+        switch (apply_fail_safe(power_backend, config::FAILSAFE_SCHEME_GUID)) {
+        case FailSafeResult::Applied:
             LOG_INFO("Watchdog", "Fail-Safe: Power Scheme reset to known-safe baseline.");
-        } else {
+            break;
+        case FailSafeResult::NotNeeded:
+            LOG_INFO("Watchdog", "Fail-Safe: the VigilanTune plan is not active. Leaving the current plan in place.");
+            break;
+        case FailSafeResult::Failed:
             LOG_ERROR("Watchdog", "CRITICAL: Failed to assert fail-safe power scheme!");
+            break;
         }
 
         if (recoveryCount > maxRecoveries) {

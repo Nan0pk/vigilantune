@@ -316,3 +316,72 @@ TEST_F(Restore, AnUncleanStartThatCannotRestoreDoesNotStart) {
     EXPECT_FALSE(recorded_clean());
     EXPECT_TRUE(recorded_original(USER_PLAN)); // still there for the next attempt
 }
+
+TEST_F(Restore, TheFailSafeOnlyReplacesOurPlan) {
+    EXPECT_EQ(apply_fail_safe(*backend, GUID_TYPICAL_POWER_SAVINGS), FailSafeResult::NotNeeded);
+    EXPECT_TRUE(is_active(USER_PLAN));
+
+    crash();
+    backend->fail_active = ERROR_ACCESS_DENIED;
+    EXPECT_EQ(apply_fail_safe(*backend, GUID_TYPICAL_POWER_SAVINGS), FailSafeResult::Failed);
+    backend->fail_active = ERROR_SUCCESS;
+    backend->fail_activate = ERROR_ACCESS_DENIED;
+    EXPECT_EQ(apply_fail_safe(*backend, GUID_TYPICAL_POWER_SAVINGS), FailSafeResult::Failed);
+    EXPECT_TRUE(is_active(VIGILANTUNE_PLAN));
+    backend->fail_activate = ERROR_SUCCESS;
+    EXPECT_EQ(apply_fail_safe(*backend, GUID_TYPICAL_POWER_SAVINGS), FailSafeResult::Applied);
+    EXPECT_TRUE(is_active(GUID_TYPICAL_POWER_SAVINGS));
+}
+
+// Dies before every single power operation of a whole run, on a first and on a later run, with and
+// without the watchdog stepping in. The next run must always end on the user's own, unchanged plan.
+TEST(RestoreAfterACrash, WorksFromEveryPoint) {
+    struct ProcessDied {};
+    for (const bool earlier_run : {false, true}) {
+        for (const bool watchdog : {false, true}) {
+            bool finished = false;
+            size_t point = 1;
+            for (; !finished; ++point) {
+                SCOPED_TRACE("earlier run " + std::to_string(earlier_run) + ", watchdog " + std::to_string(watchdog) +
+                             ", dies before operation " + std::to_string(point));
+                TemporaryFolder folder;
+                const auto path = folder.state_file();
+                auto backend = make_power_backend(USER_PLAN, L"My plan");
+                backend->add_scheme(GUID_TYPICAL_POWER_SAVINGS, L"Balanced");
+                seed_processor_settings(*backend, GUID_TYPICAL_POWER_SAVINGS);
+                const auto run = [&] {
+                    ActuatorManager manager(backend, path);
+                    return manager.apply_profile(SAVING) && manager.shutdown();
+                };
+                if (earlier_run)
+                    ASSERT_TRUE(run());
+
+                size_t operations = 0;
+                backend->on_call = [&] {
+                    if (++operations == point)
+                        throw ProcessDied{};
+                };
+                try {
+                    finished = run();
+                } catch (const ProcessDied &) {
+                }
+                backend->on_call = nullptr;
+                if (watchdog && !finished)
+                    apply_fail_safe(*backend, GUID_TYPICAL_POWER_SAVINGS);
+
+                ASSERT_TRUE(run());
+                GUID active{};
+                backend->active_scheme(active);
+                ASSERT_TRUE(IsEqualGUID(active, USER_PLAN));
+                DWORD value = 0;
+                backend->read_value(USER_PLAN, power_settings::processor_subgroup, power_settings::energy_preference,
+                                    PowerSource::AC, value);
+                ASSERT_EQ(value, 33u);
+                std::vector<GUID> plans;
+                backend->enumerate_schemes(plans);
+                ASSERT_EQ(plans.size(), 3u);
+            }
+            EXPECT_GT(point, 15u); // it really did stop at many points
+        }
+    }
+}

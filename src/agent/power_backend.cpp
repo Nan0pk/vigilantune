@@ -5,6 +5,15 @@
 #include <vector>
 
 namespace vigilantune {
+    FailSafeResult apply_fail_safe(IPowerBackend &backend, const GUID &fallback) {
+        GUID active{};
+        if (backend.active_scheme(active) != ERROR_SUCCESS)
+            return FailSafeResult::Failed;
+        if (!IsEqualGUID(active, VIGILANTUNE_PLAN))
+            return FailSafeResult::NotNeeded;
+        return backend.set_active_scheme(fallback) == ERROR_SUCCESS ? FailSafeResult::Applied : FailSafeResult::Failed;
+    }
+
     DWORD Win32PowerBackend::active_scheme(GUID &scheme) {
         GUID *value = nullptr;
         const DWORD result = PowerGetActiveScheme(nullptr, &value);
