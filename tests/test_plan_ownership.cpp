@@ -233,6 +233,11 @@ TEST_F(PlanOwnership, AnOldCopyThatCannotBeReplacedIsNotUsed) {
     backend->fail_delete = ERROR_ACCESS_DENIED;
     ActuatorManager second(backend, path);
     expect_untouched(second, 2);
+
+    // It is still ours, so a later start can replace it.
+    backend->fail_delete = ERROR_SUCCESS;
+    ActuatorManager third(backend, path);
+    EXPECT_EQ(third.status(), PlanStatus::Active);
 }
 
 // Every setting must follow the user's plan, not only the two we change.
